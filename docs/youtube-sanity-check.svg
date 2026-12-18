@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="540" viewBox="0 0 920 540" role="img" aria-label="OptiBot live Gemini File Search sanity check for How do I add a YouTube video">
+  <rect width="920" height="540" rx="16" fill="#0f172a"/>
+  <rect x="20" y="20" width="880" height="500" rx="12" fill="#111827" stroke="#1f2937"/>
+  <!-- Top Window Bar -->
+  <rect x="20" y="20" width="880" height="44" rx="12" fill="#1e293b"/>
+  <circle cx="44" cy="42" r="6" fill="#ef4444"/>
+  <circle cx="64" cy="42" r="6" fill="#f59e0b"/>
+  <circle cx="84" cy="42" r="6" fill="#10b981"/>
+  <text x="110" y="47" fill="#e2e8f0" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600">
+    Gemini Interactions API · file_search Sanity Check (resources/prompt.txt)
+  </text>
+  <rect x="708" y="30" width="176" height="24" rx="12" fill="#064e3b"/>
+  <text x="796" y="46" text-anchor="middle" fill="#6ee7b7" font-family="ui-monospace, monospace" font-size="11.5" font-weight="600">
+    399 docs · 819 parts
+  </text>
+
+  <!-- Store & Model Metadata Pill -->
+  <rect x="44" y="80" width="832" height="36" rx="8" fill="#1e293b"/>
+  <text x="60" y="103" fill="#94a3b8" font-family="ui-monospace, monospace" font-size="12">
+    Model: <tspan fill="#38bdf8">gemini-3.1-flash-lite</tspan>  |  Store: <tspan fill="#34d399">fileSearchStores/harbornotesv1full-hsnfgjf48shv</tspan>  |  Retrieved: <tspan fill="#f8fafc">360051014713</tspan>
+  </text>
+
+  <!-- User Question -->
+  <rect x="448" y="132" width="428" height="42" rx="12" fill="#0f766e"/>
+  <text x="468" y="158" fill="#ffffff" font-family="ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="600">
+    User: How do I add a YouTube video?
+  </text>
+
+  <!-- Assistant Reply Card -->
+  <rect x="44" y="190" width="832" height="308" rx="12" fill="#1e293b"/>
+  <text x="64" y="218" fill="#2dd4bf" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700">
+    OptiBot · File Search Verified Response
+  </text>
+
+  <text x="64" y="246" fill="#e2e8f0" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13.5">
+    To add a single YouTube video to your OptiSigns account, follow these steps:
+  </text>
+  <text x="64" y="276" fill="#f1f5f9" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13">
+    • <tspan font-weight="700">Navigate to Apps:</tspan> Log in to your OptiSigns portal, go to <tspan font-weight="700">Files/Assets</tspan>, and select <tspan font-weight="700">Apps</tspan>.
+  </text>
+  <text x="64" y="302" fill="#f1f5f9" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13">
+    • <tspan font-weight="700">Select YouTube App:</tspan> Search for &quot;YouTube&quot; and select the <tspan font-weight="700">YouTube</tspan> app.
+  </text>
+  <text x="64" y="328" fill="#f1f5f9" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13">
+    • <tspan font-weight="700">Enter Details:</tspan> Give your asset a <tspan font-weight="700">Name</tspan> and paste your public/unlisted video or Shorts link in <tspan font-weight="700">URL</tspan>.
+  </text>
+  <text x="64" y="354" fill="#f1f5f9" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13">
+    • <tspan font-weight="700">Configure &amp; Save:</tspan> Optionally set Display/Playback options, then click <tspan font-weight="700">Save</tspan>.
+  </text>
+  <text x="64" y="380" fill="#f1f5f9" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13">
+    • <tspan font-weight="700">Deploy:</tspan> Go to <tspan font-weight="700">Screens</tspan> → Edit → choose <tspan font-weight="700">Asset</tspan> as Content Type and assign your YouTube asset.
+  </text>
+
+  <!-- Cited Article URL Box -->
+  <rect x="64" y="408" width="792" height="40" rx="8" fill="#0f172a"/>
+  <text x="80" y="433" fill="#34d399" font-family="ui-monospace, monospace" font-size="12" font-weight="600">
+    Article URL: https://support.optisigns.com/hc/en-us/articles/360051014713-How-to-Use-YouTube-with-OptiSigns
+  </text>
+
+  <!-- Footer Verification Line -->
+  <text x="64" y="476" fill="#94a3b8" font-family="ui-monospace, monospace" font-size="11.5">
+    live.py verify: inventory_ok=true (399/399 articles, 819/819 parts)  |  youtube_in_top5=true  |  delta run: added=0 updated=0 skipped=399
+  </text>
+</svg>
