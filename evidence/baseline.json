@@ -1,0 +1,18 @@
+{
+  "pilot": {
+    "articles": 32,
+    "cases": 24,
+    "top_1": 21,
+    "hit_at_5": 24,
+    "mrr_at_5": 0.9076,
+    "corpus_hash": "7ebe3852613417c5321c2b87f9e6ea28a2799786e67b4d91c044bba46d6f610d"
+  },
+  "full": {
+    "articles": 399,
+    "cases": 24,
+    "top_1": 15,
+    "hit_at_5": 20,
+    "mrr_at_5": 0.684,
+    "corpus_hash": "10deb8ad285bbb00ced0b08e939b766fd9b6a280d75074f0959c5a92989fc2e5"
+  }
+}

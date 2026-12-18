@@ -1,0 +1,43 @@
+test_chunks (test_core.Collection.test_chunks) ... ok
+test_cursor_loop (test_core.Collection.test_cursor_loop) ... ok
+test_hash_content_only (test_core.Collection.test_hash_content_only) ... ok
+test_markdown (test_core.Collection.test_markdown) ... ok
+test_no_empty_or_bad_url (test_core.Collection.test_no_empty_or_bad_url) ... ok
+test_no_navigation (test_core.Collection.test_no_navigation) ... ok
+test_paginate_and_dedupe (test_core.Collection.test_paginate_and_dedupe) ... ok
+test_concurrent_sync_counts (test_core.Delta.test_concurrent_sync_counts) ... ok
+test_connect_and_helpers (test_core.Delta.test_connect_and_helpers) ... ok
+test_never_detach_unrelated (test_core.Delta.test_never_detach_unrelated) ... ok
+test_new_unchanged_updated (test_core.Delta.test_new_unchanged_updated) ... ok
+test_old_active_on_failure_and_resume (test_core.Delta.test_old_active_on_failure_and_resume) ... ok
+test_resolve_create_reuse_duplicate_and_explicit (test_core.Delta.test_resolve_create_reuse_duplicate_and_explicit) ... ok
+test_bad_url (test_core.Evaluation.test_bad_url) ... ok
+test_cases_in_pilot (test_core.Evaluation.test_cases_in_pilot) ... ok
+test_extract_retrieved_ids_variants (test_core.Evaluation.test_extract_retrieved_ids_variants) ... ok
+test_length_and_duplicates (test_core.Evaluation.test_length_and_duplicates) ... ok
+test_missing_claim_or_reference (test_core.Evaluation.test_missing_claim_or_reference) ... ok
+test_mocked_conversation (test_core.Evaluation.test_mocked_conversation) ... ok
+test_refusal (test_core.Evaluation.test_refusal) ... ok
+test_valid_answer (test_core.Evaluation.test_valid_answer) ... ok
+test_wrong_retrieval (test_core.Evaluation.test_wrong_retrieval) ... ok
+test_live_report_ignores_replay (test_live.LiveSetup.test_live_report_ignores_replay) ... ok
+test_missing_and_duplicate (test_live.LiveSetup.test_missing_and_duplicate) ... ok
+test_snapshot_count_and_hash (test_live.LiveSetup.test_snapshot_count_and_hash) ... ok
+test_use_store_validation (test_live.LiveSetup.test_use_store_validation) ... ok
+test_articles_search_and_detail (test_web.WebAppTests.test_articles_search_and_detail) ... ok
+test_assistant_customization_and_reset (test_web.WebAppTests.test_assistant_customization_and_reset) ... ok
+test_chat_file_search_store_mode (test_web.WebAppTests.test_chat_file_search_store_mode) ... ok
+test_chat_local_bm25_mode (test_web.WebAppTests.test_chat_local_bm25_mode) ... ok
+test_chat_model_override_and_validation (test_web.WebAppTests.test_chat_model_override_and_validation) ... ok
+test_custom_url_text_ingest_chat_sync_and_delete (test_web.WebAppTests.test_custom_url_text_ingest_chat_sync_and_delete) ... ok
+test_guardrail_violations_detected (test_web.WebAppTests.test_guardrail_violations_detected) ... ok
+test_index_and_healthz (test_web.WebAppTests.test_index_and_healthz) ... ok
+test_load_local_env_preserves_existing (test_web.WebAppTests.test_load_local_env_preserves_existing) ... ok
+test_ssrf_url_validation_blocks_private_targets (test_web.WebAppTests.test_ssrf_url_validation_blocks_private_targets) ... ok
+test_status_modes_and_no_secret_leak (test_web.WebAppTests.test_status_modes_and_no_secret_leak) ... ok
+test_unconfigured_status_and_503_chat (test_web.WebAppTests.test_unconfigured_status_and_503_chat) ... ok
+
+----------------------------------------------------------------------
+Ran 38 tests in 0.476s
+
+OK

@@ -1,0 +1,47 @@
+{
+  "date_vn": "2026-12-18",
+  "scope": "public Help Center, text only, no upload",
+  "locales": {
+    "en-us": {
+      "articles": 399,
+      "prepared_chunks": 819
+    },
+    "de": {
+      "articles": 370,
+      "prepared_chunks": 758
+    },
+    "es": {
+      "articles": 368,
+      "prepared_chunks": 750
+    },
+    "fr": {
+      "articles": 370,
+      "prepared_chunks": 783
+    },
+    "it": {
+      "articles": 369,
+      "prepared_chunks": 734
+    },
+    "ja": {
+      "articles": 370,
+      "prepared_chunks": 838
+    },
+    "nl": {
+      "articles": 370,
+      "prepared_chunks": 712
+    },
+    "pt": {
+      "articles": 370,
+      "prepared_chunks": 729
+    },
+    "sv": {
+      "articles": 369,
+      "prepared_chunks": 701
+    }
+  },
+  "unique_ids": 405,
+  "localized_documents": 3355,
+  "prepared_chunks": 6824,
+  "pilot_articles": 32,
+  "pilot_chunks": 64
+}
