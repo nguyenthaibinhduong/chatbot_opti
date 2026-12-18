@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.sample
+__pycache__/
+.venv/
+.pytest_cache/
+data/
+runs/
+.DS_Store
+.ruff_cache/
