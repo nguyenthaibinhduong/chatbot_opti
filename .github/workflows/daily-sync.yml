@@ -1,0 +1,41 @@
+name: Daily Help Center Delta Sync
+on:
+  schedule:
+    - cron: '15 2 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sync-delta:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build scraper-uploader image
+        run: docker build -t harbor-notes:daily .
+      - name: Run daily delta sync job
+        env:
+          API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          FILE_SEARCH_STORE_NAME: ${{ vars.FILE_SEARCH_STORE_NAME }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.1-flash-lite' }}
+          CORPUS: full
+          SYNC_WORKERS: '6'
+        run: |
+          mkdir -p runs
+          chmod 777 runs
+          docker run --rm \
+            -e API_KEY \
+            -e FILE_SEARCH_STORE_NAME \
+            -e GEMINI_MODEL \
+            -e CORPUS \
+            -e SYNC_WORKERS \
+            -v "$PWD/runs:/app/runs" \
+            harbor-notes:daily main.py
+      - name: Upload last-run artefact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-sync-last-run
+          path: |
+            runs/last-run.json
+            runs/store.txt
