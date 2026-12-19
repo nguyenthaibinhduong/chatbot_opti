@@ -10,50 +10,48 @@ from pathlib import Path
 
 from evaluate import CASES, ROOT, catalog
 
-STOP = set(
-    [
-        "a",
-        "an",
-        "the",
-        "what",
-        "which",
-        "whose",
-        "for",
-        "to",
-        "on",
-        "from",
-        "if",
-        "with",
-        "of",
-        "or",
-        "and",
-        "can",
-        "do",
-        "i",
-        "is",
-        "in",
-        "my",
-        "how",
-        "me",
-        "as",
-        "it",
-        "this",
-        "that",
-        "all",
-        "would",
-        "at",
-        "does",
-        "are",
-        "use",
-        "should",
-        "you",
-        "have",
-        "only",
-        "whole",
-        "why",
-        "there",
-    ]
-)
+STOP = {
+    "a",
+    "an",
+    "the",
+    "what",
+    "which",
+    "whose",
+    "for",
+    "to",
+    "on",
+    "from",
+    "if",
+    "with",
+    "of",
+    "or",
+    "and",
+    "can",
+    "do",
+    "i",
+    "is",
+    "in",
+    "my",
+    "how",
+    "me",
+    "as",
+    "it",
+    "this",
+    "that",
+    "all",
+    "would",
+    "at",
+    "does",
+    "are",
+    "use",
+    "should",
+    "you",
+    "have",
+    "only",
+    "whole",
+    "why",
+    "there",
+}
 
 
 def terms(text):
@@ -61,25 +59,30 @@ def terms(text):
     return [w for w in re.findall(r"\w+", text.lower()) if w not in STOP]
 
 
-def index(paths):
+def index(paths, *, tokenize=terms, title_boost=0):
+    titles = {}
     docs = {}
     df = Counter()
     for aid, path in paths.items():
         title, _, body = path.read_text(encoding="utf8").partition("\n")
-        counts = Counter(terms((title + " ") * 3 + body))
+        titles[aid] = set(tokenize(title))
+        counts = Counter(tokenize((title + " ") * 3 + body))
         docs[aid] = counts
         df.update(counts.keys())
-    avg = sum(d.total() for d in docs.values()) / len(docs)
+    avg = sum(d.total() for d in docs.values()) / max(1, len(docs)) or 1
     idf = {w: math.log(1 + (len(docs) - n + 0.5) / (n + 0.5)) for w, n in df.items()}
 
     def rank(query):
-        words = set(terms(query))
+        words = sorted(set(tokenize(query)))
 
         def score(aid):
             d = docs[aid]
             scale = 1.2 * (0.25 + 0.75 * d.total() / avg)
             return sum(
-                idf[w] * (d[w] * 2.2) / (d[w] + scale) for w in sorted(words) if w in d
+                idf[w]
+                * ((d[w] * 2.2) / (d[w] + scale) + title_boost * (w in titles[aid]))
+                for w in words
+                if w in d
             )
 
         scores = {key: score(key) for key in docs}
@@ -141,16 +144,16 @@ def main():
                         " ".join(c["expected_any_id"]),
                     ]
                 )
-            log[mode] = dict(
-                articles=len(ids),
-                cases=len(ranks),
-                top_1=ranks.count(1),
-                hit_at_5=sum(bool(x) for x in ranks),
-                mrr_at_5=round(sum(1 / x for x in ranks if x) / len(ranks), 4),
-                corpus_hash=hashlib.sha256(
+            log[mode] = {
+                "articles": len(ids),
+                "cases": len(ranks),
+                "top_1": ranks.count(1),
+                "hit_at_5": sum(bool(x) for x in ranks),
+                "mrr_at_5": round(sum(1 / x for x in ranks if x) / len(ranks), 4),
+                "corpus_hash": hashlib.sha256(
                     b"".join(paths[i].read_bytes() for i in sorted(paths))
                 ).hexdigest(),
-            )
+            }
     print(json.dumps(log, indent=2))
     Path("runs/baseline.json").write_text(json.dumps(log, indent=2) + "\n")
 

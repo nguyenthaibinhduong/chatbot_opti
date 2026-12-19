@@ -11,9 +11,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from evaluate import extract_retrieved_ids
-from ingest import pieces
+from kb.ingest import pieces
 from main import COUNTERS
-from sync_store import (
+from kb.sync_store import (
     OWNER,
     REV,
     connect,

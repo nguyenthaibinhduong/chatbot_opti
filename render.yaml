@@ -1,0 +1,36 @@
+# Render Blueprint cho web OptiBot. Tạo dịch vụ: Render Dashboard → New → Blueprint → chọn repo này.
+# Hướng dẫn chi tiết: HUONG-DAN.md, mục "8. Triển khai lên Render".
+services:
+  - type: web
+    name: optibot
+    runtime: docker
+    dockerfilePath: ./Dockerfile.web
+    dockerContext: .
+    region: singapore
+    plan: free
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      # Bắt buộc để trả lời bằng Gemini. Nhập trên Dashboard, không ghi vào Git.
+      - key: GEMINI_API_KEY
+        sync: false
+      # Tùy chọn. Để trống sẽ dùng chế độ Local BM25 + Gemini.
+      - key: FILE_SEARCH_STORE_NAME
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.1-flash-lite
+      # Mã quản trị ngẫu nhiên do Render sinh, xem trong tab Environment.
+      - key: HARBOR_ADMIN_TOKEN
+        generateValue: true
+      # Tùy chọn. Đặt giá trị để bắt buộc đăng nhập mới được chat.
+      - key: HARBOR_CHAT_TOKEN
+        sync: false
+      - key: HARBOR_HISTORY_DAYS
+        value: "30"
+    # Gói free không có ổ đĩa bền vững: lịch sử chat, nguồn tự nạp và hồ sơ trợ lý
+    # sẽ mất khi dịch vụ khởi động lại hoặc deploy lại. Để giữ dữ liệu, chuyển sang
+    # gói trả phí (ví dụ starter) và bỏ comment khối disk bên dưới.
+    # disk:
+    #   name: optibot-data
+    #   mountPath: /app/data
+    #   sizeGB: 1

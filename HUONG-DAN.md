@@ -66,21 +66,63 @@ Chạy `pbcopy < resources/prompt.txt`. Trong Google AI Studio, chọn đúng pr
 
 Trong tin nhắn User, hỏi chính xác **How do I add a YouTube video?**. Kiểm tra các bước Files/Assets → Apps → YouTube, dán URL và Save. Kiểm tra dòng Article URL: trỏ tới [bài YouTube](https://support.optisigns.com/hc/en-us/articles/360051014713). Mở link, so sánh các bước và chụp màn hình thật với Shift + Command + 4. Nếu UI chưa chọn được store trực tiếp, dùng `python chat.py` để kiểm tra API và trích dẫn thực tế.
 
-## 5b. Chạy Web Chatbot & Quản lý Kho Kiến Thức (Trợ lý OptiCare AI)
+## 5b. Chạy Web Chatbot & Quản lý Kho Kiến Thức (OptiBot)
+
+Xem thêm sơ đồ luồng kiến trúc, bản đồ module và danh sách tính năng chi tiết tại [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 Giao diện web CSKH chạy bằng một lệnh Python duy nhất và tự động đọc khóa từ `.env` hoặc biến môi trường Terminal (không nhập khóa lên trình duyệt khi quay màn hình):
 
 ```bash
 # Cách 1: tạo .env từ .env.sample rồi điền GEMINI_API_KEY (không commit .env)
-cp .env.sample .env
+cp -n .env.sample .env
 # Cách 2: dùng trực tiếp biến môi trường đã export trong Terminal
 python app.py
 ```
 
-Mở trình duyệt tại `http://127.0.0.1:8000`, gồm 2 phần trên cùng một trang web:
-- **Trò chuyện với trợ lý**: Hiển thị thẻ mô tả trợ lý (cho phép **Sửa tên & mô tả trợ lý** trực tiếp trên giao diện, lưu vào `data/assistant.json`), 4 kịch bản demo (`YT01`, `YT02`, `SC01`, `NO01`), gợi ý nối tiếp `SC02`, và ngăn **Chi tiết RAG** mở ra khi cần kiểm tra Guardrail, độ trễ, tokens, hoặc đổi model.
-- **Quản lý kho kiến thức**: Cho phép dán **Link URL công khai**, tải tệp (`.md`, `.txt`, `.html`) hoặc dán văn bản để AI học ngay lập tức (lưu riêng ở `data/custom/`, không ảnh hưởng mốc 399 bài của `live.py`, hỗ trợ đồng bộ lên Gemini File Search Store khi có `FILE_SEARCH_STORE_NAME`), cùng công cụ tìm kiếm & xem trước toàn bộ 399 bài Help Center chuẩn.
-- Khi cần đóng gói web lên Cloud Run, dùng `Dockerfile.web`.
+<a id="quyen-web"></a>
+
+### Quyền truy cập web
+
+Mở `http://127.0.0.1:8000`. Nút **Đăng nhập** nhận mã riêng của ứng dụng. **Không nhập GEMINI_API_KEY vào trình duyệt.** Mã chỉ nằm trong bộ nhớ trang. Khi tải lại trang hoặc đăng xuất, mã truy cập được xóa khỏi bộ nhớ. Hãy đăng nhập lại để mở lịch sử nội bộ. Tin nhắn đã lưu vẫn còn trên máy chủ.
+
+| Cấu hình | Quyền |
+|---|---|
+| Không có mã | Xem hồ sơ và danh mục công khai. Hỏi đáp Help Center nếu chưa đặt `HARBOR_CHAT_TOKEN`. |
+| `HARBOR_CHAT_TOKEN` | Tùy chọn. Khi đặt, chat yêu cầu đăng nhập. Người đọc có thể hỏi và xem trước tài liệu nội bộ, không có quyền quản trị. |
+| `HARBOR_ADMIN_TOKEN` | Quản lý hồ sơ, nạp, xem, đồng bộ và xóa nguồn. Để trống sẽ khóa thao tác quản trị cho mọi người. |
+
+Tạo mã ngẫu nhiên riêng cho mỗi quyền cần dùng bằng `python -c 'import secrets; print(secrets.token_urlsafe(32))'`. Thêm từng biến vào `.env` hiện tại theo [.env.sample](.env.sample) rồi khởi động lại web. Không đưa mã vào Git, ảnh chụp hay tham số URL. Khi gọi API dùng tiêu đề `Authorization: Bearer <mã>`. Các mã này dùng chung cho một không gian làm việc, chưa tách người dùng và tổ chức.
+
+- **Trò chuyện** có ngăn RAG để xem nguồn, kiểm tra trích dẫn, đổi mô hình và chọn chế độ. Tự động ưu tiên tài liệu mới khớp câu hỏi nhưng chưa lên Store. Tìm kiếm cục bộ vẫn dùng Gemini để soạn câu trả lời. Mỗi IP được gửi tối đa 20 yêu cầu chat trong 60 giây trên mỗi tiến trình.
+- **Kho kiến thức** cho phép quản trị viên nạp URL công khai, tệp Markdown, văn bản hoặc HTML. Giới hạn 120.000 ký tự, trang tải qua URL tối đa 2 MiB và yêu cầu phản hồi không nén. Toàn bộ phần thân yêu cầu API tối đa 1 MiB. Nếu đồng bộ thất bại, vào **Nguồn tự nạp → Đồng bộ** để thử lại.
+- **Dữ liệu** nằm tại `data/assistant.json`, `data/custom/` và `data/custom_sources.json`. Hồ sơ trợ lý hiển thị công khai. Người có mã nội bộ có quyền đọc toàn bộ kho tự nạp. Gemini nhận câu hỏi và phần tài liệu liên quan khi trả lời, kể cả khi chưa đồng bộ tệp lên Store.
+- **Docker** dùng `Dockerfile.web`, truyền mã bằng biến môi trường và gắn ổ bền vững ghi được tại `/app/data`. Giữ một tiến trình web khi dùng tệp. Khi triển khai bên ngoài máy cá nhân, dùng HTTPS và kiểm soát hạn mức tại cổng API.
+
+<a id="chan-doan"></a>
+
+### Chẩn đoán thiết bị và lịch sử hội thoại
+
+1. Chọn **Chẩn đoán thiết bị** hoặc nhập “Màn hình Lobby bị đen vào thứ Bảy”. Chọn **Online → Schedule → Không có sự kiện → None** để xem cách xử lý khoảng trống trong lịch. Thử **Offline** để kiểm tra nguồn, mạng và ứng dụng. Bạn cũng có thể mô tả trực tiếp “TV không có tín hiệu”, “Thiết bị không kết nối được Wi-Fi” hoặc “Không ghép nối được”. Không gửi mã ghép nối thật.
+2. Bot hỏi theo mô tả của bạn, mỗi lần một câu. Các nhánh này chạy bằng quy tắc trên máy chủ và dẫn tới bài Help Center liên quan, kể cả khi chưa có khóa Gemini. Bot chưa kết nối thiết bị, chưa đọc được trạng thái thật và không tự thay đổi cấu hình. Câu hỏi ngoài các nhánh này vẫn theo luồng tra cứu Gemini.
+3. Nhấn **Đã giải quyết** hoặc **Vẫn gặp lỗi** để đánh giá câu trả lời gần nhất. Với sự cố còn tồn tại, bạn có thể sửa và sao chép bản tóm tắt. Ứng dụng không gửi thông tin cho bộ phận hỗ trợ. Các sửa đổi trong bản nháp chỉ ở bộ nhớ trang.
+4. **Mới** mở cuộc trò chuyện riêng. Trong **Lịch sử trò chuyện**, chọn tiêu đề để tiếp tục hoặc nút **×** để xóa cả cuộc và phản hồi. Khi tải lại cùng tab, trang mở lại cuộc đang chọn nếu vẫn có quyền. Trên điện thoại, chạm tiêu đề lịch sử để mở danh sách.
+
+**Phạm vi lưu trữ.** Web tự tạo `data/chat.sqlite3` khi truy cập lịch sử. SQLite lưu nội dung các cặp hỏi và trả lời thành công, nguồn, phản hồi, thời điểm, số token nếu có và trạng thái chẩn đoán. Khi tiếp tục một cuộc, máy chủ lấy 8 tin nhắn gần nhất từ SQLite làm ngữ cảnh, kể cả khi chuyển từ chẩn đoán sang Gemini. Thông tin đăng nhập của trình duyệt không nằm trong tin nhắn. Dữ liệu lưu ở dạng văn bản, chỉ đưa thông tin phù hợp vào chat và bảo vệ cả tệp lẫn bản sao lưu.
+
+- Mỗi lịch sử gắn với cookie HttpOnly của trình duyệt, vai trò và mã truy cập tương ứng. Một người khác dùng chung hồ sơ trình duyệt và quyền có thể xem cùng lịch sử. Xóa cookie hoặc đổi mã sẽ mất quyền mở lại các cuộc cũ. Không có đồng bộ đa thiết bị.
+- `HARBOR_HISTORY_DAYS` mặc định là 30, giới hạn 1–365 ngày từ tin nhắn cuối. Các cuộc hết hạn được dọn trong lần truy cập cơ sở dữ liệu kế tiếp. Với Docker, gắn ổ lưu trữ bền vững ở `/app/data`. Một máy dùng một tiến trình web.
+- Chạy `python -m evals.chat_report` trên máy chủ để xem tổng hợp toàn bộ phiên còn hạn. Nếu thiết lập thời hạn khác mặc định, đặt cùng biến môi trường khi chạy lệnh. Báo cáo chỉ tính tỷ lệ giải quyết trên câu có phản hồi. Độ trễ đo phần xử lý trả lời, số token dựa trên dữ liệu mô hình trả về.
+
+**Tích hợp API.** Dùng cùng một trình khách giữ cookie qua các lần gọi. Gửi `POST /api/chat` với `question` để tạo cuộc mới. Câu trả lời trả về `session_id`, `version`, `message_id` và có thể kèm `suggestions`. Gửi lại `session_id` cùng `version` mới nhất cho lượt tiếp theo. Khi gặp HTTP 409, tải lại lịch sử trước khi gửi tiếp. Không cần gửi lại nội dung các lượt cũ.
+
+| Đường dẫn | Chức năng |
+|---|---|
+| `GET /api/conversations?offset=0` | Liệt kê 50 cuộc gần nhất thuộc người xem |
+| `GET /api/conversations/{id}` | Xem các tin nhắn, nguồn và phản hồi |
+| `PUT /api/conversations/{id}/feedback` | Gửi `message_id` của trợ lý và `feedback` bằng `resolved` hoặc `unresolved` |
+| `DELETE /api/conversations/{id}` | Xóa cuộc trò chuyện và các tin nhắn liên quan |
+
+Chạy `python -m evals.compare_retrieval` để so sánh hai bộ tìm kiếm cục bộ. Xem [lộ trình chẩn đoán, đọc trạng thái và tạo lịch có xác nhận](docs/implementation_plan.md).
 
 ## 6. Test thật và đọc kết quả
 
@@ -116,6 +158,25 @@ Bộ chấm yêu cầu dòng nguồn dạng văn bản thuần. Nếu model bọ
 - HTTP 429 (`RESOURCE_EXHAUSTED`) → phân biệt giới hạn tốc độ (rate limit) với hết hạn mức / chưa bật Billing trên Google Cloud project. Nếu rate limit, đợi rồi chạy lại.
 - Lỗi `No completed live run` → chạy evaluate.py với --live tới khi có summary. Bộ mẫu --replay chỉ thử bộ chấm.
 - Nếu mở Terminal mới, trở về thư mục dự án, kích hoạt môi trường và khai báo lại `GEMINI_API_KEY`, `GEMINI_MODEL` và `FILE_SEARCH_STORE_NAME`. Không cần tạo kho mới. Kết thúc bằng `unset GEMINI_API_KEY` nếu muốn xóa khóa khỏi phiên hiện tại.
+
+## 8. Triển khai lên Render
+
+Repo có sẵn [render.yaml](render.yaml) (Blueprint), [Dockerfile.web](Dockerfile.web) và [docker-web-start.sh](docker-web-start.sh).
+
+1. Commit và push các tệp trên (kèm thư mục `kb/`, `assistant/`, `web/`, `static/js/`) lên GitHub/GitLab. Không commit `.env` hay `data/`.
+2. Trên Render Dashboard chọn **New → Blueprint**, kết nối repo rồi xác nhận dịch vụ `optibot`.
+3. Render hỏi các biến `sync: false`: nhập `GEMINI_API_KEY`; nhập `FILE_SEARCH_STORE_NAME` (nội dung `runs/store.txt`) nếu đã tạo kho, để trống sẽ chạy Local BM25 + Gemini; `HARBOR_CHAT_TOKEN` để trống nếu cho phép khách chat tự do.
+4. `HARBOR_ADMIN_TOKEN` do Render tự sinh. Mở **Environment** của dịch vụ để xem giá trị, dùng nút **Đăng nhập** trên web để vào quyền quản trị.
+5. Khi deploy xong, mở `https://<tên-dịch-vụ>.onrender.com` và kiểm tra `/healthz` trả về `{"ok":true}`.
+
+**Luồng build.** `Dockerfile.web` chạy `python main.py --corpus full` (không cần API key) để tải 399 bài Help Center vào `seed/`, vì `data/` không nằm trong Git. Mỗi lần khởi động, `docker-web-start.sh` chép `seed/en-us` và `seed/catalog.csv` vào `data/` rồi chạy một tiến trình `uvicorn` trên cổng `$PORT`. Nếu Help Center không truy cập được, build sẽ thất bại thay vì chạy với kho rỗng. Muốn cập nhật bài mới, chọn **Manual Deploy → Deploy latest commit** (hoặc **Clear build cache & deploy** nếu Render dùng lại lớp cũ).
+
+**Lưu ý vận hành.**
+
+- Gói `free` không có ổ đĩa bền vững và ngủ sau khoảng 15 phút không có truy cập. Lịch sử chat (`data/chat.sqlite3`), nguồn tự nạp và hồ sơ trợ lý sẽ mất khi khởi động lại. Nguồn đã đồng bộ lên File Search Store vẫn còn trên Store. Muốn giữ dữ liệu, đổi `plan` sang gói trả phí và bỏ comment khối `disk` (gắn tại `/app/data`). Container chạy bằng user `10001`; sau lần deploy đầu có ổ đĩa, thử nạp một nguồn và gửi một câu chat để xác nhận ổ đĩa ghi được.
+- Giữ **một instance**. Giới hạn tốc độ và SQLite nằm trong tiến trình, không chia sẻ giữa nhiều instance.
+- Render kết thúc HTTPS tại proxy. Ứng dụng hiện không tin header chuyển tiếp nên: (a) giới hạn 20 câu/phút có thể áp chung cho mọi người dùng đi qua cùng địa chỉ proxy; (b) cookie lịch sử `harbor_chat` không gắn cờ `Secure`, dù vẫn đi qua HTTPS tới trình duyệt. Bật `--proxy-headers` sẽ sửa (b) nhưng làm giới hạn tốc độ dựa vào `X-Forwarded-For` mà client có thể giả mạo, nên chưa bật mặc định.
+- Không dùng `GEMINI_API_KEY` làm mã đăng nhập web. Khi cần đổi mã, cập nhật trong tab Environment rồi deploy lại.
 
 ### Nguồn tra cứu
 

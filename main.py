@@ -7,8 +7,8 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ingest import ENDPOINT, crawl, get, session, write_docs, write_index
-from sync_store import connect, get_api_key, resolve, sync
+from kb.ingest import ENDPOINT, crawl, get, session, write_docs, write_index
+from kb.sync_store import connect, get_api_key, resolve, sync
 
 ROOT = Path(__file__).resolve().parent
 COUNTERS = "added updated skipped files_uploaded chunks_completed chunks_active detached missing_review"

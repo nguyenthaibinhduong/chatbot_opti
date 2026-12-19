@@ -2,6 +2,7 @@
 
 import concurrent.futures
 import os
+import re
 import tempfile
 import threading
 import time
@@ -11,6 +12,8 @@ from pathlib import Path
 OWNER = "harbor-notes-v1"
 # Bump the owner or revision after changing the split/cleaning policy.
 REV = "bytes3600_v1"
+CUSTOM_ID_PATTERN = r"c_[0-9a-f]{10}"
+CUSTOM_ID_RE = re.compile(CUSTOM_ID_PATTERN)
 DEFAULT_MODEL = "gemini-3.1-flash-lite"
 REQUEST_TIMEOUT_SECONDS = 30.0
 CHUNKING_CONFIG = {
@@ -22,6 +25,20 @@ CHUNKING_CONFIG = {
 POLL_INTERVAL_SECONDS = 0.5
 MAX_WAIT_SECONDS = 180
 TRANSIENT_STATUSES = {429, 500, 502, 503, 504}
+
+
+def is_custom_id(value: object) -> bool:
+    return bool(CUSTOM_ID_RE.fullmatch(str(value or "")))
+
+
+def build_md_header(title: str, url: str = "") -> str:
+    return f"# {title}\n\n" + (f"Article URL: {url}\n\n" if url else "")
+
+
+def format_preview(raw: str, max_chars: int = 6000) -> tuple[str, bool]:
+    truncated = len(raw) > max_chars
+    content = (raw[:max_chars].rstrip() + "\n\n... [truncated]") if truncated else raw
+    return content, truncated
 
 
 def get_api_key():
@@ -179,6 +196,77 @@ def _poll_operation(client, op, aid, num):
     return doc_name
 
 
+def _build_part_attrs(
+    source_id: str,
+    sha256: str,
+    num: int,
+    total_parts: int,
+    *,
+    locale: str = "en-us",
+    extra_attrs: dict[str, str] | None = None,
+) -> dict[str, str]:
+    attrs = {
+        "owner": OWNER,
+        "article_id": source_id,
+        "part": str(num),
+        "locale": locale,
+        "rev": REV,
+        "sha256": sha256,
+        "parts": str(total_parts),
+    }
+    if extra_attrs:
+        attrs.update(extra_attrs)
+    return attrs
+
+
+def upload_part(
+    client,
+    store_id: str,
+    source_id: str,
+    sha256: str,
+    num: int,
+    total_parts: int,
+    unit: str,
+    *,
+    locale: str = "en-us",
+    extra_attrs: dict[str, str] | None = None,
+) -> str:
+    attrs = _build_part_attrs(
+        source_id, sha256, num, total_parts, locale=locale, extra_attrs=extra_attrs
+    )
+    name = f"hc-{source_id}-{sha256[:12]}-{num:03}.md"
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = Path(tmp_dir) / name
+        tmp_path.write_text(unit, encoding="utf8")
+        op = _with_transient_retry(
+            lambda p=tmp_path, n=name, a=attrs: client.file_search_stores.upload_to_file_search_store(
+                file_search_store_name=store_id,
+                file=str(p),
+                config={
+                    "display_name": n,
+                    "mime_type": "text/markdown",
+                    "custom_metadata": to_custom_metadata(a),
+                    "chunking_config": CHUNKING_CONFIG,
+                },
+            )
+        )
+    return _poll_operation(client, op, source_id, num)
+
+
+def _record_sync_result(counts, result, done, total, progress, every):
+    outcome, uploaded, completed, detached, active = result
+    counts["files_uploaded"] += uploaded
+    counts["chunks_completed"] += completed
+    counts["detached"] += detached
+    counts["chunks_active"] += active
+    counts[outcome] += 1
+    if progress and (done == 1 or done % every == 0 or done == total):
+        print(
+            f"Articles {done}/{total} | ready parts {counts['chunks_active']} | newly uploaded {counts['files_uploaded']}",
+            flush=True,
+        )
+
+
 def _sync_one_article(client, store_id, aid, meta, units, prior):
     if any(doc_state(f) == "in_progress" for f in prior):
         raise RuntimeError(f"{aid} still indexing. Retry later.")
@@ -186,20 +274,10 @@ def _sync_one_article(client, store_id, aid, meta, units, prior):
     keep = set()
     was_published = any(doc_state(f) == "completed" for f in prior)
     changed = False
-    files_uploaded = 0
-    chunks_completed = 0
-    detached = 0
+    files_uploaded = chunks_completed = detached = 0
 
     for num, unit in enumerate(units):
-        attrs = {
-            "owner": OWNER,
-            "article_id": aid,
-            "part": str(num),
-            "locale": "en-us",
-            "rev": REV,
-            "sha256": meta["sha256"],
-            "parts": str(len(units)),
-        }
+        attrs = _build_part_attrs(aid, meta["sha256"], num, len(units))
         match = next(
             (
                 f
@@ -213,24 +291,8 @@ def _sync_one_article(client, store_id, aid, meta, units, prior):
             keep.add(match.name)
             continue
         changed = True
-        name = f"hc-{aid}-{meta['sha256'][:12]}-{num:03}.md"
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_path = Path(tmp_dir) / name
-            tmp_path.write_text(unit, encoding="utf8")
-            op = _with_transient_retry(
-                lambda p=tmp_path, n=name, a=attrs: client.file_search_stores.upload_to_file_search_store(
-                    file_search_store_name=store_id,
-                    file=str(p),
-                    config={
-                        "display_name": n,
-                        "mime_type": "text/markdown",
-                        "custom_metadata": to_custom_metadata(a),
-                        "chunking_config": CHUNKING_CONFIG,
-                    },
-                )
-            )
+        doc_name = upload_part(client, store_id, aid, meta["sha256"], num, len(units), unit)
         files_uploaded += 1
-        doc_name = _poll_operation(client, op, aid, num)
         keep.add(doc_name)
         chunks_completed += 1
 
@@ -252,22 +314,12 @@ def sync(client, store_id, docs, counts, progress=False, workers=1):
         if a.get("owner") == OWNER and "article_id" in a:
             known[a["article_id"]].append(f)
     counts["missing_review"] = len(set(known) - set(docs))
+    total = len(docs)
 
     if workers <= 1:
         for ix, (aid, (meta, units)) in enumerate(docs.items(), 1):
-            outcome, uploaded, completed, detached, active = _sync_one_article(
-                client, store_id, aid, meta, units, known.get(aid, [])
-            )
-            counts["files_uploaded"] += uploaded
-            counts["chunks_completed"] += completed
-            counts["detached"] += detached
-            counts["chunks_active"] += active
-            counts[outcome] += 1
-            if progress and (ix == 1 or ix % 5 == 0 or ix == len(docs)):
-                print(
-                    f"Articles {ix}/{len(docs)} | ready parts {counts['chunks_active']} | newly uploaded {counts['files_uploaded']}",
-                    flush=True,
-                )
+            result = _sync_one_article(client, store_id, aid, meta, units, known.get(aid, []))
+            _record_sync_result(counts, result, ix, total, progress, 5)
         return
 
     for aid in docs:
@@ -286,23 +338,10 @@ def sync(client, store_id, docs, counts, progress=False, workers=1):
             thread_local.client = c
         return c
 
-    def task(item):
-        aid, (meta, units) = item
-        return _sync_one_article(
-            worker_client(), store_id, aid, meta, units, known.get(aid, [])
-        )
-
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        futs = [pool.submit(task, item) for item in docs.items()]
+        futs = [
+            pool.submit(_sync_one_article, worker_client(), store_id, aid, meta, units, known.get(aid, []))
+            for aid, (meta, units) in docs.items()
+        ]
         for done, fut in enumerate(concurrent.futures.as_completed(futs), 1):
-            outcome, uploaded, completed, detached, active = fut.result()
-            counts["files_uploaded"] += uploaded
-            counts["chunks_completed"] += completed
-            counts["detached"] += detached
-            counts["chunks_active"] += active
-            counts[outcome] += 1
-            if progress and (done == 1 or done % 10 == 0 or done == len(docs)):
-                print(
-                    f"Articles {done}/{len(docs)} | ready parts {counts['chunks_active']} | newly uploaded {counts['files_uploaded']}",
-                    flush=True,
-                )
+            _record_sync_result(counts, fut.result(), done, total, progress, 10)

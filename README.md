@@ -8,7 +8,7 @@ Public Zendesk Help Center scraper, deterministic Markdown normalizer, Gemini Fi
 python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-cp .env.sample .env   # set GEMINI_API_KEY (and optional FILE_SEARCH_STORE_NAME)
+cp -n .env.sample .env   # set GEMINI_API_KEY (and optional FILE_SEARCH_STORE_NAME)
 
 # Run tests, scrape 399 en-us articles, upload to Gemini File Search Store, verify, and chat
 python -m unittest discover -s tests -v
@@ -39,4 +39,12 @@ docker run --rm -e API_KEY="$GEMINI_API_KEY" -e FILE_SEARCH_STORE_NAME -v "$PWD/
 
 ## Extra Credit: Bilingual Support & Knowledge Workspace
 
-Run `python app.py` (or containerize with `Dockerfile.web`) and open `http://127.0.0.1:8000` for an EN/VI customer-support chat UI using Gemini File Search Store (with local BM25 fallback), collapsible RAG inspection drawer, editable assistant profile, and SSRF-safe URL/file/text ingestion (`data/custom/`). See [HUONG-DAN.md](HUONG-DAN.md) for macOS setup notes.
+Run `python app.py` (or build `Dockerfile.web`) and open `http://127.0.0.1:8000`. To host it on Render, use the [`render.yaml`](render.yaml) Blueprint; see [Render deployment](HUONG-DAN.md#8-triển-khai-lên-render). Guests search public Help Center articles. Set `HARBOR_ADMIN_TOKEN` to enable administration, then use **Sign in**. Optionally set a separate `HARBOR_CHAT_TOKEN` to require sign-in for chat and grant read access to internal documents. Never use the Gemini key as a web token.
+
+The bilingual EN/VI interface supports Gemini File Search, local BM25 retrieval, a RAG inspection drawer and URL/file/text ingestion. Run `python -m evals.compare_retrieval` after collecting the full corpus for an offline comparison. See [setup and access controls](HUONG-DAN.md#quyen-web) and the [chatbot roadmap](docs/implementation_plan.md).
+
+### Guided troubleshooting and saved conversations
+
+Try “My Lobby screen goes black on Saturdays” in the web chat. Guided checks for black screens, signal loss, offline players, Wi-Fi and pairing problems use customer observations and work without Gemini. The assistant has no live device connection.
+
+Web chat automatically saves successful turns, sources, diagnostic state and optional feedback in `data/chat.sqlite3`. Keep `/app/data` on persistent storage for Docker. Conversations are scoped to the browser cookie and workspace access level. They expire after `HARBOR_HISTORY_DAYS` days of inactivity (default 30) on the next database access. See the [usage and API guide](HUONG-DAN.md#chan-doan). Run `python -m evals.chat_report` locally for aggregate feedback and latency.

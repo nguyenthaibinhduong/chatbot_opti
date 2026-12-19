@@ -9,7 +9,8 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sync_store import (
+from kb.sync_store import (
+    CUSTOM_ID_PATTERN,
     REQUEST_TIMEOUT_SECONDS,
     connect,
     error_details,
@@ -23,7 +24,7 @@ ROOT = Path(__file__).resolve().parent
 PROMPT = (ROOT / "resources/prompt.txt").read_text(encoding="utf8").strip()
 CASES = json.loads((ROOT / "evals/cases.json").read_text(encoding="utf8"))
 PREFIX = "https://support.optisigns.com/hc/en-us/articles/"
-URL = re.compile(r"https?://[^\s<>\]]+")
+URL = re.compile(r"https?://[^\s<>\]]+", re.IGNORECASE)
 BULLET = re.compile(r"^\s*(?:[-*+•]|[0-9]+[.)])\s+", re.MULTILINE)
 
 
@@ -40,6 +41,7 @@ def catalog():
 
 
 def grade(case, text, hits, sources):
+    hits = hits[:5]
     issues, cited = [], []
     lines = [l.strip() for l in text.splitlines() if l.strip()]
     refs = [l for l in lines if l.startswith("Article URL:")]
@@ -76,12 +78,12 @@ def grade(case, text, hits, sources):
     for pattern in case["forbid"]:
         if re.search(pattern, content, re.IGNORECASE):
             issues.append("forbidden:" + pattern)
-    return dict(
-        checks_pass=not issues,
-        issues=issues,
-        cited=cited,
-        hit_at_5=bool(expected.intersection(hits[:5])) if expected else None,
-    )
+    return {
+        "checks_pass": not issues,
+        "issues": issues,
+        "cited": cited,
+        "hit_at_5": bool(expected.intersection(hits[:5])) if expected else None,
+    }
 
 
 def _field(obj, name, default=None):
@@ -124,7 +126,7 @@ def extract_retrieved_ids(interaction):
                 if not aid:
                     for key in ("file_name", "source", "document_uri"):
                         val = _field(ann, key) or ""
-                        m = re.search(r"hc-(c_[0-9a-f]{10}|\d+)-", str(val))
+                        m = re.search(rf"hc-({CUSTOM_ID_PATTERN}|\d+)-", str(val))
                         if m:
                             aid = m[1]
                             break
@@ -135,7 +137,15 @@ def extract_retrieved_ids(interaction):
     return hits
 
 
-def request(client, model, store, question, history, system_instruction=None):
+def request(
+    client,
+    model,
+    store,
+    question,
+    history,
+    system_instruction=None,
+    metadata_filter=None,
+):
     start = time.perf_counter()
     steps = []
     for msg in history:
@@ -146,7 +156,9 @@ def request(client, model, store, question, history, system_instruction=None):
                 "content": [{"type": "text", "text": msg["content"]}],
             }
         )
-    steps.append({"type": "user_input", "content": [{"type": "text", "text": question}]})
+    steps.append(
+        {"type": "user_input", "content": [{"type": "text", "text": question}]}
+    )
     result = client.interactions.create(
         model=model,
         system_instruction=system_instruction or PROMPT,
@@ -159,6 +171,7 @@ def request(client, model, store, question, history, system_instruction=None):
                 "type": "file_search",
                 "file_search_store_names": [store],
                 "top_k": 5,
+                **({"metadata_filter": metadata_filter} if metadata_filter else {}),
             }
         ],
     )
@@ -167,12 +180,12 @@ def request(client, model, store, question, history, system_instruction=None):
     hits = extract_retrieved_ids(result)
     usage = _field(result, "usage")
     tokens = _field(usage, "total_tokens") if usage is not None else None
-    return dict(
-        answer=_field(result, "output_text") or "",
-        retrieved_ids=hits,
-        latency_ms=round((time.perf_counter() - start) * 1000),
-        tokens=tokens,
-    )
+    return {
+        "answer": _field(result, "output_text") or "",
+        "retrieved_ids": hits,
+        "latency_ms": round((time.perf_counter() - start) * 1000),
+        "tokens": tokens,
+    }
 
 
 def main():
@@ -231,7 +244,7 @@ def main():
                         {"role": "user", "content": case["question"]},
                         {"role": "assistant", "content": row["answer"]},
                     ]
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - record each failed case and finish the suite
                     http_status, api_code = error_details(exc)
                     row = {
                         "answer": "",
@@ -263,18 +276,20 @@ def main():
                 results.append(row)
     hits = [r["hit_at_5"] for r in results if r["hit_at_5"] is not None]
     checks = sum(r["checks_pass"] for r in results)
-    report = dict(
-        mode="live" if args.live else "replay",
-        suite=args.suite,
-        model=model,
-        prompt_sha256=hashlib.sha256(PROMPT.encode()).hexdigest(),
-        total=len(results),
-        checks_pass=checks,
-        hit_at_5_count=sum(hits),
-        retrieval_cases=len(hits),
-        errors=sum(any(s.startswith("error:") for s in r["issues"]) for r in results),
-        tokens=sum(r.get("tokens") or 0 for r in results) if args.live else None,
-    )
+    report = {
+        "mode": "live" if args.live else "replay",
+        "suite": args.suite,
+        "model": model,
+        "prompt_sha256": hashlib.sha256(PROMPT.encode()).hexdigest(),
+        "total": len(results),
+        "checks_pass": checks,
+        "hit_at_5_count": sum(hits),
+        "retrieval_cases": len(hits),
+        "errors": sum(
+            any(s.startswith("error:") for s in r["issues"]) for r in results
+        ),
+        "tokens": sum(r.get("tokens") or 0 for r in results) if args.live else None,
+    }
     (out / "summary.json").write_text(json.dumps(report, indent=2) + "\n")
     print(out, report)
     return int(checks != len(results))

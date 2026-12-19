@@ -5,9 +5,9 @@ from types import SimpleNamespace as Obj
 from unittest.mock import Mock, patch
 
 from evaluate import CASES, PREFIX, ROOT, catalog, extract_retrieved_ids, grade, request
-from ingest import ENDPOINT, clean, convert, crawl, pieces
+from kb.ingest import ENDPOINT, clean, convert, crawl, pieces
 from main import COUNTERS
-from sync_store import (
+from kb.sync_store import (
     CHUNKING_CONFIG,
     OWNER,
     REQUEST_TIMEOUT_SECONDS,
@@ -73,8 +73,8 @@ class Collection(unittest.TestCase):
             self.assertEqual(s.count("```") % 2, 0)
         self.assertEqual(sum(b.count("ư") for b in blocks), 4000)
 
-    @patch("ingest.time.sleep")
-    @patch("ingest.get")
+    @patch("kb.ingest.time.sleep")
+    @patch("kb.ingest.get")
     def test_paginate_and_dedupe(self, get, sleep):
         row = dict(ROW, draft=False)
         get.side_effect = [
@@ -95,8 +95,8 @@ class Collection(unittest.TestCase):
         self.assertEqual(crawl(None, "en-us"), [row])
         self.assertEqual(get.call_count, 2)
 
-    @patch("ingest.time.sleep")
-    @patch("ingest.get")
+    @patch("kb.ingest.time.sleep")
+    @patch("kb.ingest.get")
     def test_cursor_loop(self, get, sleep):
         get.return_value = dict(
             articles=[],

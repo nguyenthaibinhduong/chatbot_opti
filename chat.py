@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from evaluate import request
-from sync_store import connect, get_api_key, get_model, get_store_name
+from kb.sync_store import connect, get_api_key, get_model, get_store_name
 
 
 def main():

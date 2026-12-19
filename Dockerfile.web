@@ -4,7 +4,15 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 COPY requirements.txt .
 RUN python -m pip install --no-cache-dir -r requirements.txt
 COPY . .
-RUN mkdir -p data runs && chown -R 10001:10001 /app
+# data/ không nằm trong Git nên thu thập 399 bài Help Center ngay lúc build (không cần API key).
+# Lưu vào seed/ để ổ đĩa bền vững gắn tại /app/data không che mất nội dung này.
+RUN python main.py --corpus full \
+    && mkdir -p seed \
+    && mv data/en-us data/catalog.csv seed/ \
+    && rm -rf data runs \
+    && mkdir -p data runs \
+    && chmod +x docker-web-start.sh \
+    && chown -R 10001:10001 data runs
 USER 10001
 EXPOSE 8080
-CMD ["sh", "-c", "uvicorn app:app --host 0.0.0.0 --port ${PORT:-8080}"]
+CMD ["/app/docker-web-start.sh"]

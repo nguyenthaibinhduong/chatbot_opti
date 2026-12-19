@@ -9,9 +9,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from ingest import write_docs, write_index
+from kb.ingest import write_docs, write_index
 from live import ARTICLE, inspection, load_docs, report, use_store
-from sync_store import OWNER, REV, to_custom_metadata
+from kb.sync_store import OWNER, REV, to_custom_metadata
 
 
 class LiveSetup(unittest.TestCase):
