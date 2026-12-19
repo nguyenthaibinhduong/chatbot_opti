@@ -126,9 +126,14 @@ def inspect_reply(
     }
 
 
-def _apply_clarify(inspection: dict, question: str, lang: str | None) -> dict:
-    """Thay thế câu trả lời bằng câu hỏi làm rõ khi không có nguồn hoặc nội dung rỗng."""
-    inspection["answer"] = retrieval.clarify(question, lang=lang)
+def _apply_clarify(
+    inspection: dict,
+    question: str,
+    lang: str | None,
+    assistant: dict[str, str] | None = None,
+) -> dict:
+    """Thay thế câu trả lời bằng thông báo phạm vi trợ lý khi không có nguồn hoặc nội dung rỗng."""
+    inspection["answer"] = retrieval.clarify(question, lang=lang, assistant=assistant)
     inspection["citations"] = []
     for doc in inspection["retrieved_docs"]:
         doc["cited"] = False
@@ -142,22 +147,24 @@ def finalize_reply(
     *,
     question: str,
     lang: str | None = None,
+    assistant: dict[str, str] | None = None,
 ) -> dict:
-    """Hậu kiểm câu trả lời từ LLM: lột URL inline lạ hoặc fallback khi thật sự thiếu nguồn.
+    """Hậu kiểm câu trả lời từ LLM: lột URL inline lạ và chỉ fallback khi nội dung rỗng.
 
-    Chỉ báo không tìm thấy nguồn khi nội dung rỗng hoặc không truy xuất được tài liệu nào;
-    nếu có nguồn nhưng dính URL inline thì làm sạch thân bài thay vì xóa toàn bộ câu trả lời.
+    Giữ nguyên câu trả lời hội thoại tự nhiên (chào hỏi, xác nhận, câu chưa rõ hoặc từ chối
+    ngoài phạm vi) khi không có nguồn trích dẫn — đồng thời đảm bảo `citations` rỗng và mọi
+    URL lạ đều bị gỡ bỏ trước khi hiển thị.
     """
     inspection = inspect_reply(answer, retrieved_ids, catalog_records)
     issues = inspection["guardrails"]["issues"]
-    if "empty" in issues or not inspection["retrieved_docs"]:
-        return _apply_clarify(inspection, question, lang)
+    if "empty" in issues:
+        return _apply_clarify(inspection, question, lang, assistant=assistant)
     if "url_outside_source_line" in issues:
         sanitized = sanitize_body_urls(inspection["answer"])
         body_only = "\n".join(
             line for line in sanitized.splitlines() if not line.startswith("Article URL:")
         ).strip()
         if not body_only:
-            return _apply_clarify(inspection, question, lang)
+            return _apply_clarify(inspection, question, lang, assistant=assistant)
         inspection["answer"] = sanitized
     return inspection

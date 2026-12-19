@@ -69,8 +69,6 @@ function applyTranslations() {
 
   if (el.demoNo01Btn) el.demoNo01Btn.dataset.question = t("demoNo01Question");
   el.followupSc02.dataset.question = t("followupQuestion");
-  const diagBtn = document.querySelector(".diagnosis-demo");
-  if (diagBtn) diagBtn.dataset.question = t("diagnosisExample");
 
   renderHistory();
   renderAssistant(state.assistant, state.assistantIsCustom);

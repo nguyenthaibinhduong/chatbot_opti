@@ -112,6 +112,24 @@ def _article_id_from_metadata(meta):
     return None
 
 
+def _collect_citation_ids(annotations, hits, seen):
+    for ann in annotations or []:
+        if _field(ann, "type") != "file_citation":
+            continue
+        aid = _article_id_from_metadata(_field(ann, "custom_metadata"))
+        if not aid:
+            for key in ("file_name", "source", "document_uri"):
+                val = _field(ann, key) or ""
+                m = re.search(rf"hc-({CUSTOM_ID_PATTERN}|\d+)-", str(val))
+                if m:
+                    aid = m[1]
+                    break
+        aid_str = str(aid or "unknown")
+        if aid_str not in seen:
+            seen.add(aid_str)
+            hits.append(aid_str)
+
+
 def extract_retrieved_ids(interaction):
     hits = []
     seen = set()
@@ -119,22 +137,31 @@ def extract_retrieved_ids(interaction):
         if _field(step, "type") != "model_output":
             continue
         for block in _field(step, "content", []) or []:
-            for ann in _field(block, "annotations", []) or []:
-                if _field(ann, "type") != "file_citation":
-                    continue
-                aid = _article_id_from_metadata(_field(ann, "custom_metadata"))
-                if not aid:
-                    for key in ("file_name", "source", "document_uri"):
-                        val = _field(ann, key) or ""
-                        m = re.search(rf"hc-({CUSTOM_ID_PATTERN}|\d+)-", str(val))
-                        if m:
-                            aid = m[1]
-                            break
-                aid_str = str(aid or "unknown")
-                if aid_str not in seen:
-                    seen.add(aid_str)
-                    hits.append(aid_str)
+            _collect_citation_ids(_field(block, "annotations"), hits, seen)
     return hits
+
+
+def _build_steps(question, history):
+    steps = [
+        {
+            "type": "model_output" if msg["role"] == "assistant" else "user_input",
+            "content": [{"type": "text", "text": msg["content"]}],
+        }
+        for msg in history
+    ]
+    steps.append(
+        {"type": "user_input", "content": [{"type": "text", "text": question}]}
+    )
+    return steps
+
+
+def _file_search_tool(store, metadata_filter=None):
+    return {
+        "type": "file_search",
+        "file_search_store_names": [store],
+        "top_k": 5,
+        **({"metadata_filter": metadata_filter} if metadata_filter else {}),
+    }
 
 
 def request(
@@ -147,33 +174,14 @@ def request(
     metadata_filter=None,
 ):
     start = time.perf_counter()
-    steps = []
-    for msg in history:
-        step_type = "model_output" if msg["role"] == "assistant" else "user_input"
-        steps.append(
-            {
-                "type": step_type,
-                "content": [{"type": "text", "text": msg["content"]}],
-            }
-        )
-    steps.append(
-        {"type": "user_input", "content": [{"type": "text", "text": question}]}
-    )
     result = client.interactions.create(
         model=model,
         system_instruction=system_instruction or PROMPT,
-        input=steps,
+        input=_build_steps(question, history),
         store=False,
         generation_config={"thinking_level": get_thinking_level(model)},
         timeout=REQUEST_TIMEOUT_SECONDS,
-        tools=[
-            {
-                "type": "file_search",
-                "file_search_store_names": [store],
-                "top_k": 5,
-                **({"metadata_filter": metadata_filter} if metadata_filter else {}),
-            }
-        ],
+        tools=[_file_search_tool(store, metadata_filter)],
     )
     if _field(result, "status") != "completed":
         raise RuntimeError("Response incomplete")
@@ -186,6 +194,70 @@ def request(
         "latency_ms": round((time.perf_counter() - start) * 1000),
         "tokens": tokens,
     }
+
+
+def stream_request(
+    client,
+    model,
+    store,
+    question,
+    history,
+    system_instruction=None,
+    metadata_filter=None,
+):
+    """Stream Gemini file_search interaction events, emitting status, text deltas, and final metadata."""
+    start = time.perf_counter()
+    stream = client.interactions.create(
+        model=model,
+        system_instruction=system_instruction or PROMPT,
+        input=_build_steps(question, history),
+        store=False,
+        stream=True,
+        generation_config={"thinking_level": get_thinking_level(model)},
+        timeout=REQUEST_TIMEOUT_SECONDS,
+        tools=[_file_search_tool(store, metadata_filter)],
+    )
+    parts, hits, seen = [], [], set()
+    completed = False
+    writing = False
+    tokens = None
+    for event in stream:
+        et = _field(event, "event_type")
+        if et == "step.delta":
+            delta = _field(event, "delta")
+            dt = _field(delta, "type")
+            if dt == "file_search_call":
+                yield ("status", "searching")
+            elif dt == "text_annotation_delta":
+                _collect_citation_ids(_field(delta, "annotations"), hits, seen)
+            elif dt == "text":
+                chunk = _field(delta, "text") or ""
+                if chunk:
+                    if not writing:
+                        writing = True
+                        yield ("status", "writing")
+                    parts.append(chunk)
+                    yield ("delta", chunk)
+        elif et == "error":
+            raise RuntimeError("Stream error")
+        elif et == "interaction.completed":
+            interaction = _field(event, "interaction")
+            if _field(interaction, "status") != "completed":
+                raise RuntimeError("Response incomplete")
+            usage = _field(interaction, "usage")
+            tokens = _field(usage, "total_tokens") if usage is not None else None
+            completed = True
+    if not completed:
+        raise RuntimeError("Response incomplete")
+    yield (
+        "result",
+        {
+            "answer": "".join(parts),
+            "retrieved_ids": hits,
+            "latency_ms": round((time.perf_counter() - start) * 1000),
+            "tokens": tokens,
+        },
+    )
 
 
 def main():

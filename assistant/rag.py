@@ -147,23 +147,19 @@ def build_hybrid_store_question(
     )
 
 
-def request_local_bm25(
-    client,
-    model: str,
+def _prepare_local_bm25(
     question: str,
     history: list[dict[str, str]],
     *,
     data_dir: Path,
     data_root: Path,
     rank_fn,
-    ranked_ids: list[str] | None = None,
-    system_instruction: str | None = None,
-    include_custom: bool = False,
-    lang: str | None = None,
+    ranked_ids: list[str] | None,
+    system_instruction: str | None,
+    include_custom: bool,
+    lang: str | None,
     default_assistant: dict[str, str],
-) -> dict:
-    """Trả lời bằng cách lấy đoạn trích BM25 cục bộ đưa thẳng vào ngữ cảnh Gemini."""
-    start = time.perf_counter()
+):
     search_query = retrieval.search_query(question, history)
     if ranked_ids is None:
         ranked_ids = _rank_query(rank_fn, search_query, include_custom)
@@ -180,12 +176,7 @@ def request_local_bm25(
         doc_blocks.append(block)
 
     if not doc_blocks:
-        return {
-            "answer": retrieval.clarify(question, lang=lang),
-            "retrieved_ids": [],
-            "latency_ms": round((time.perf_counter() - start) * 1000),
-            "tokens": 0,
-        }
+        return None, retrieved_ids, [], ""
 
     lang_note = "Always reply in English. " if lang == "en" else ""
     user_payload = (
@@ -206,11 +197,52 @@ def request_local_bm25(
     steps.append(
         {"type": "user_input", "content": [{"type": "text", "text": user_payload}]}
     )
+    sys_inst = system_instruction or prompts.build_web_system_instruction(
+        default_assistant, lang=lang
+    )
+    return True, retrieved_ids, steps, sys_inst
+
+
+def request_local_bm25(
+    client,
+    model: str,
+    question: str,
+    history: list[dict[str, str]],
+    *,
+    data_dir: Path,
+    data_root: Path,
+    rank_fn,
+    ranked_ids: list[str] | None = None,
+    system_instruction: str | None = None,
+    include_custom: bool = False,
+    lang: str | None = None,
+    default_assistant: dict[str, str],
+) -> dict:
+    """Trả lời bằng cách lấy đoạn trích BM25 cục bộ đưa thẳng vào ngữ cảnh Gemini."""
+    start = time.perf_counter()
+    ready, retrieved_ids, steps, sys_inst = _prepare_local_bm25(
+        question,
+        history,
+        data_dir=data_dir,
+        data_root=data_root,
+        rank_fn=rank_fn,
+        ranked_ids=ranked_ids,
+        system_instruction=system_instruction,
+        include_custom=include_custom,
+        lang=lang,
+        default_assistant=default_assistant,
+    )
+    if not ready:
+        return {
+            "answer": retrieval.clarify(question, lang=lang, assistant=default_assistant),
+            "retrieved_ids": [],
+            "latency_ms": round((time.perf_counter() - start) * 1000),
+            "tokens": 0,
+        }
 
     result = client.interactions.create(
         model=model,
-        system_instruction=system_instruction
-        or prompts.build_web_system_instruction(default_assistant, lang=lang),
+        system_instruction=sys_inst,
         input=steps,
         store=False,
         generation_config={"thinking_level": get_thinking_level(model)},
@@ -227,13 +259,98 @@ def request_local_bm25(
     }
 
 
+def stream_local_bm25(
+    client,
+    model: str,
+    question: str,
+    history: list[dict[str, str]],
+    *,
+    data_dir: Path,
+    data_root: Path,
+    rank_fn,
+    ranked_ids: list[str] | None = None,
+    system_instruction: str | None = None,
+    include_custom: bool = False,
+    lang: str | None = None,
+    default_assistant: dict[str, str],
+):
+    """Stream Gemini BM25 response events (status, text deltas, and final result)."""
+    start = time.perf_counter()
+    ready, retrieved_ids, steps, sys_inst = _prepare_local_bm25(
+        question,
+        history,
+        data_dir=data_dir,
+        data_root=data_root,
+        rank_fn=rank_fn,
+        ranked_ids=ranked_ids,
+        system_instruction=system_instruction,
+        include_custom=include_custom,
+        lang=lang,
+        default_assistant=default_assistant,
+    )
+    if not ready:
+        yield (
+            "result",
+            {
+                "answer": retrieval.clarify(question, lang=lang, assistant=default_assistant),
+                "retrieved_ids": [],
+                "latency_ms": round((time.perf_counter() - start) * 1000),
+                "tokens": 0,
+            },
+        )
+        return
+
+    yield ("status", "writing")
+    stream = client.interactions.create(
+        model=model,
+        system_instruction=sys_inst,
+        input=steps,
+        store=False,
+        stream=True,
+        generation_config={"thinking_level": get_thinking_level(model)},
+        timeout=REQUEST_TIMEOUT_SECONDS,
+    )
+    parts: list[str] = []
+    completed = False
+    tokens = None
+    for event in stream:
+        et = getattr(event, "event_type", None)
+        if et == "step.delta":
+            delta = getattr(event, "delta", None)
+            if getattr(delta, "type", None) == "text":
+                chunk = getattr(delta, "text", "") or ""
+                if chunk:
+                    parts.append(chunk)
+                    yield ("delta", chunk)
+        elif et == "error":
+            raise RuntimeError("Stream error")
+        elif et == "interaction.completed":
+            interaction = getattr(event, "interaction", None)
+            if getattr(interaction, "status", None) != "completed":
+                raise RuntimeError("Response incomplete")
+            usage = getattr(interaction, "usage", None)
+            tokens = getattr(usage, "total_tokens", None) if usage is not None else None
+            completed = True
+    if not completed:
+        raise RuntimeError("Response incomplete")
+    yield (
+        "result",
+        {
+            "answer": "".join(parts),
+            "retrieved_ids": retrieved_ids,
+            "latency_ms": round((time.perf_counter() - start) * 1000),
+            "tokens": tokens,
+        },
+    )
+
+
 def _check_public_ids(include_custom: bool, ids: list[str]) -> None:
     """Chặn tuyệt đối tài liệu nội bộ (c_*) lọt vào kết quả truy vấn của khách công khai."""
     if not include_custom and any(str(aid).startswith("c_") for aid in ids):
         raise HTTPException(502, "Unexpected source in public search")
 
 
-def answer_from_knowledge(
+def _prepare_knowledge_turn(
     *,
     question: str,
     history: list[dict[str, str]],
@@ -245,12 +362,8 @@ def answer_from_knowledge(
     all_records: dict[str, dict],
     data_dir: Path,
     data_root: Path,
-    get_client_fn,
     rank_fn,
-    store_request_fn,
-    local_request_fn,
-) -> dict:
-    """Điều phối chọn chế độ (Store/BM25), truy xuất Hybrid RRF và hậu kiểm guardrails."""
+):
     include_custom = role != "guest"
     if not status["has_api_key"]:
         raise HTTPException(
@@ -282,42 +395,138 @@ def answer_from_knowledge(
     search_query = retrieval.search_query(question, history)
     ranked_ids: list[str] | None = None
     hybrid_ids: list[str] = []
+    store_question = question
 
-    try:
-        # Prefer fresh unsynced custom notes locally without diverting unrelated queries.
-        if mode == "auto" and chosen_mode == "file_search_store" and include_custom:
-            pending = {
-                aid
-                for aid, item in all_records.items()
-                if aid.startswith("c_") and not item["synced_to_store"]
-            }
-            if pending:
-                ranked_ids = _rank_query(rank_fn, search_query, True)
-                if pending.intersection(ranked_ids):
-                    chosen_mode = "local_bm25_gemini"
+    # Prefer fresh unsynced custom notes locally without diverting unrelated queries.
+    if mode == "auto" and chosen_mode == "file_search_store" and include_custom:
+        pending = {
+            aid
+            for aid, item in all_records.items()
+            if aid.startswith("c_") and not item["synced_to_store"]
+        }
+        if pending:
+            ranked_ids = _rank_query(rank_fn, search_query, True)
+            if pending.intersection(ranked_ids):
+                chosen_mode = "local_bm25_gemini"
 
-        client = get_client_fn()
-        if chosen_mode == "file_search_store":
-            if ranked_ids is None:
-                ranked_ids = _rank_query(rank_fn, search_query, include_custom)
-            hybrid_ids = select_hybrid_bm25_candidates(
+    if chosen_mode == "file_search_store":
+        if ranked_ids is None:
+            ranked_ids = _rank_query(rank_fn, search_query, include_custom)
+        hybrid_ids = select_hybrid_bm25_candidates(
+            search_query,
+            ranked_ids,
+            all_records,
+            data_dir=data_dir,
+            data_root=data_root,
+        )
+        if hybrid_ids:
+            store_question = build_hybrid_store_question(
+                question,
                 search_query,
-                ranked_ids,
-                all_records,
+                hybrid_ids,
                 data_dir=data_dir,
                 data_root=data_root,
             )
-            store_question = (
-                build_hybrid_store_question(
-                    question,
-                    search_query,
-                    hybrid_ids,
-                    data_dir=data_dir,
-                    data_root=data_root,
-                )
-                if hybrid_ids
-                else question
-            )
+
+    return (
+        include_custom,
+        chosen_mode,
+        chosen_model,
+        system_instruction,
+        ranked_ids,
+        hybrid_ids,
+        store_question,
+    )
+
+
+def _finalize_knowledge_result(
+    *,
+    result: dict,
+    include_custom: bool,
+    chosen_mode: str,
+    chosen_model: str,
+    hybrid_ids: list[str],
+    all_records: dict[str, dict],
+    question: str,
+    lang: str | None,
+    assistant: dict[str, str] | None = None,
+) -> dict:
+    _check_public_ids(include_custom, result["retrieved_ids"])
+    fused_ids = (
+        fuse_rrf(result["retrieved_ids"], hybrid_ids, limit=5)
+        if chosen_mode == "file_search_store" and hybrid_ids
+        else result["retrieved_ids"]
+    )
+    _check_public_ids(include_custom, fused_ids)
+    inspection = guardrails.finalize_reply(
+        result["answer"],
+        fused_ids,
+        all_records,
+        question=question,
+        lang=lang,
+        assistant=assistant,
+    )
+    return {
+        "retrieved_ids": fused_ids[:5],
+        "latency_ms": result["latency_ms"],
+        "tokens": result["tokens"],
+        "model": chosen_model,
+        "mode": chosen_mode,
+        **inspection,
+    }
+
+
+def _clean_stream_line(raw_line: str, redact_fn) -> str | None:
+    stripped = raw_line.strip()
+    if stripped.startswith("Article URL:"):
+        return None
+    cleaned = guardrails.sanitize_body_urls(raw_line)
+    return redact_fn(cleaned) if redact_fn else cleaned
+
+
+def answer_from_knowledge(
+    *,
+    question: str,
+    history: list[dict[str, str]],
+    mode: str,
+    model: str | None,
+    lang: str | None,
+    role: str,
+    status: dict,
+    all_records: dict[str, dict],
+    data_dir: Path,
+    data_root: Path,
+    get_client_fn,
+    rank_fn,
+    store_request_fn,
+    local_request_fn,
+) -> dict:
+    """Điều phối chọn chế độ (Store/BM25), truy xuất Hybrid RRF và hậu kiểm guardrails."""
+    (
+        include_custom,
+        chosen_mode,
+        chosen_model,
+        system_instruction,
+        ranked_ids,
+        hybrid_ids,
+        store_question,
+    ) = _prepare_knowledge_turn(
+        question=question,
+        history=history,
+        mode=mode,
+        model=model,
+        lang=lang,
+        role=role,
+        status=status,
+        all_records=all_records,
+        data_dir=data_dir,
+        data_root=data_root,
+        rank_fn=rank_fn,
+    )
+
+    try:
+        client = get_client_fn()
+        if chosen_mode == "file_search_store":
             result = store_request_fn(
                 client,
                 chosen_model,
@@ -345,25 +554,126 @@ def answer_from_knowledge(
             status_code, "Gemini request failed. Please retry later."
         ) from exc
 
-    _check_public_ids(include_custom, result["retrieved_ids"])
-    fused_ids = (
-        fuse_rrf(result["retrieved_ids"], hybrid_ids, limit=5)
-        if chosen_mode == "file_search_store" and hybrid_ids
-        else result["retrieved_ids"]
-    )
-    _check_public_ids(include_custom, fused_ids)
-    inspection = guardrails.finalize_reply(
-        result["answer"],
-        fused_ids,
-        all_records,
+    return _finalize_knowledge_result(
+        result=result,
+        include_custom=include_custom,
+        chosen_mode=chosen_mode,
+        chosen_model=chosen_model,
+        hybrid_ids=hybrid_ids,
+        all_records=all_records,
         question=question,
         lang=lang,
+        assistant=status["assistant"],
     )
-    return {
-        "retrieved_ids": fused_ids[:5],
-        "latency_ms": result["latency_ms"],
-        "tokens": result["tokens"],
-        "model": chosen_model,
-        "mode": chosen_mode,
-        **inspection,
-    }
+
+
+def stream_from_knowledge(
+    *,
+    question: str,
+    history: list[dict[str, str]],
+    mode: str,
+    model: str | None,
+    lang: str | None,
+    role: str,
+    status: dict,
+    all_records: dict[str, dict],
+    data_dir: Path,
+    data_root: Path,
+    get_client_fn,
+    rank_fn,
+    store_stream_fn,
+    local_stream_fn,
+    redact_fn=None,
+):
+    """Stream sanitized complete lines during generation, then emit the authoritative finalized reply."""
+    (
+        include_custom,
+        chosen_mode,
+        chosen_model,
+        system_instruction,
+        ranked_ids,
+        hybrid_ids,
+        store_question,
+    ) = _prepare_knowledge_turn(
+        question=question,
+        history=history,
+        mode=mode,
+        model=model,
+        lang=lang,
+        role=role,
+        status=status,
+        all_records=all_records,
+        data_dir=data_dir,
+        data_root=data_root,
+        rank_fn=rank_fn,
+    )
+
+    def _events():
+        yield ("status", "searching")
+        line_buf = ""
+        final_raw = None
+        try:
+            client = get_client_fn()
+            if chosen_mode == "file_search_store":
+                upstream = store_stream_fn(
+                    client,
+                    chosen_model,
+                    status["store_name"],
+                    store_question,
+                    history,
+                    system_instruction=system_instruction,
+                    metadata_filter=None if include_custom else 'locale="en-us"',
+                )
+            else:
+                upstream = local_stream_fn(
+                    client,
+                    chosen_model,
+                    question,
+                    history,
+                    ranked_ids=ranked_ids,
+                    system_instruction=system_instruction,
+                    include_custom=include_custom,
+                    lang=lang,
+                )
+            for kind, payload in upstream:
+                if kind == "status":
+                    yield ("status", payload)
+                elif kind == "delta":
+                    line_buf += payload
+                    while "\n" in line_buf:
+                        raw_line, line_buf = line_buf.split("\n", 1)
+                        cleaned = _clean_stream_line(raw_line, redact_fn)
+                        if cleaned is not None:
+                            yield ("line", cleaned)
+                elif kind == "result":
+                    final_raw = payload
+        except HTTPException:
+            raise
+        except Exception as exc:
+            http_status, _ = error_details(exc)
+            status_code = 429 if http_status == 429 else 502
+            raise HTTPException(
+                status_code, "Gemini request failed. Please retry later."
+            ) from exc
+
+        if line_buf.strip():
+            cleaned = _clean_stream_line(line_buf, redact_fn)
+            if cleaned:
+                yield ("line", cleaned)
+        if final_raw is None:
+            raise HTTPException(502, "Gemini request failed. Please retry later.")
+
+        reply = _finalize_knowledge_result(
+            result=final_raw,
+            include_custom=include_custom,
+            chosen_mode=chosen_mode,
+            chosen_model=chosen_model,
+            hybrid_ids=hybrid_ids,
+            all_records=all_records,
+            question=question,
+            lang=lang,
+            assistant=status["assistant"],
+        )
+        yield ("final", reply)
+
+    return _events()

@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -8,6 +9,7 @@ from unittest.mock import Mock, patch
 from fastapi.testclient import TestClient
 
 import app as web_app
+import evaluate
 from assistant import guardrails, rag
 from kb import catalog, knowledge
 from web import web_security
@@ -33,15 +35,19 @@ class WebAppTests(unittest.TestCase):
         self.assertIn('id="lang-vi"', home.text)
         self.assertIn('id="lang-en"', home.text)
         self.assertIn('id="edit-assistant-btn"', home.text)
-        self.assertIn("styles.css?v=7", home.text)
-        self.assertIn('type="module" src="/static/js/main.js?v=1"', home.text)
+        self.assertIn("styles.css?v=9", home.text)
+        self.assertIn('type="module" src="/static/js/main.js?v=3"', home.text)
+        self.assertEqual(home.headers.get("cache-control"), "no-cache")
         self.assertIn('id="kb-pagination"', home.text)
         self.assertIn('<meta name="color-scheme" content="light dark">', home.text)
 
         css = self.client.get("/static/styles.css")
         self.assertEqual(css.status_code, 200)
+        self.assertEqual(css.headers.get("cache-control"), "no-cache")
         self.assertIn("[hidden]", css.text)
         self.assertIn("display: none !important;", css.text)
+        self.assertIn(".gemini-loader", css.text)
+        self.assertIn(".stream-line", css.text)
 
         for mod in (
             "main.js",
@@ -271,7 +277,9 @@ class WebAppTests(unittest.TestCase):
             )
             self.assertEqual(no_match.status_code, 200)
             self.assertIn(
-                "I couldn't find a matching source", no_match.json()["answer"]
+                "I'm OptiBot, the documentation assistant for OptiSigns. "
+                "I can only help with questions in this domain.",
+                no_match.json()["answer"],
             )
 
             bad_lang = self.client.post(
@@ -592,9 +600,10 @@ class WebAppTests(unittest.TestCase):
             "# ROLE",
             "You are OptiBot",
             "# KNOWLEDGE BOUNDARY",
+            "# CONVERSATIONAL STYLE",
             "# RESPONSE WORKFLOW",
             "# RESPONSE RULES",
-            "friendly",
+            "natural",
             "# TROUBLESHOOTING RULES",
             "# CITATION RULES",
             "Article URL: <exact source URL>",
@@ -605,8 +614,52 @@ class WebAppTests(unittest.TestCase):
             "Always reply in English",
         ):
             self.assertIn(section, prompt)
+        self.assertIn("documentation assistant for OptiSigns", prompt)
         vi_prompt = web_app.build_web_system_instruction(knowledge.DEFAULT_ASSISTANT)
         self.assertIn("exact same language", vi_prompt)
+
+    def test_out_of_scope_fallback_names_assistant_and_domain(self):
+        # Empty reply still falls back to domain-aware clarify text.
+        vi_default = guardrails.finalize_reply(
+            "",
+            [],
+            {},
+            question="bạn cho tôi công thức nấu ăn",
+            lang="vi",
+            assistant=knowledge.DEFAULT_ASSISTANT,
+        )
+        self.assertIn("OptiBot", vi_default["answer"])
+        self.assertIn("OptiSigns", vi_default["answer"])
+        self.assertIn("chỉ có thể hỗ trợ", vi_default["answer"])
+
+        # Natural URL-free conversational replies with no docs are preserved instead of overwritten.
+        natural = guardrails.finalize_reply(
+            "Got it! Let me know whenever you're ready.",
+            [],
+            {},
+            question="ok",
+            lang="en",
+            assistant=knowledge.DEFAULT_ASSISTANT,
+        )
+        self.assertEqual(natural["answer"], "Got it! Let me know whenever you're ready.")
+        self.assertEqual(natural["citations"], [])
+
+        custom = {"name": "MinaraBot", "tagline": "Minara SaaS Support"}
+        en_custom = guardrails.finalize_reply(
+            "",
+            [],
+            {},
+            question="Give me a pasta recipe",
+            lang="en",
+            assistant=custom,
+        )
+        self.assertIn(
+            "I'm MinaraBot, the documentation assistant for Minara SaaS.",
+            en_custom["answer"],
+        )
+        self.assertIn(
+            "I can only help with questions in this domain.", en_custom["answer"]
+        )
 
     def test_ssrf_url_validation_blocks_private_targets(self):
         for bad in [
@@ -738,6 +791,157 @@ class WebAppTests(unittest.TestCase):
         page = catalog.search_articles(records, None, query="", limit=2, offset=1)
         self.assertEqual(page["total"], 3)
         self.assertEqual([item["article_id"] for item in page["items"]], ["2", "3"])
+
+    @staticmethod
+    def _parse_sse(body: str) -> list[tuple[str, dict]]:
+        events: list[tuple[str, dict]] = []
+        for frame in body.split("\n\n"):
+            if not frame.strip():
+                continue
+            event_name = "message"
+            data_lines: list[str] = []
+            for line in frame.splitlines():
+                if line.startswith("event:"):
+                    event_name = line[6:].strip()
+                elif line.startswith("data:"):
+                    data_lines.append(line[5:].lstrip())
+            if data_lines:
+                events.append((event_name, json.loads("\n".join(data_lines))))
+        return events
+
+    def test_chat_stream_sse_rag_sanitizes_and_redacts(self):
+        fake_url = "https://support.optisigns.com/hc/en-us/articles/360051014713-How-to-Use-YouTube-with-OptiSigns"
+
+        def fake_stream(*_args, **_kwargs):
+            yield ("status", "searching")
+            yield ("status", "writing")
+            yield ("delta", "- Open [Portal](https://app.optisigns.com) ")
+            yield ("delta", "with api_key=secret-stream-val\n")
+            yield ("delta", f"- Check https://evil.example\nArticle URL: {fake_url}")
+            yield (
+                "result",
+                {
+                    "answer": (
+                        "- Open Portal with api_key=secret-stream-val\n"
+                        f"Article URL: {fake_url}"
+                    ),
+                    "retrieved_ids": ["360051014713"],
+                    "latency_ms": 120,
+                    "tokens": 88,
+                },
+            )
+
+        with patch.dict(
+            os.environ,
+            {
+                "GEMINI_API_KEY": "test-key",
+                "FILE_SEARCH_STORE_NAME": "fileSearchStores/s1",
+                "GEMINI_MODEL": "gemini-3.1-flash-lite",
+            },
+            clear=True,
+        ), patch.object(web_app, "connect", return_value=Mock()), patch.object(
+            evaluate, "stream_request", side_effect=fake_stream
+        ):
+            res = self.client.post(
+                "/api/chat/stream",
+                json={"question": "How do I add a YouTube video?", "lang": "en"},
+            )
+            self.assertEqual(res.status_code, 200)
+            self.assertTrue(res.headers["content-type"].startswith("text/event-stream"))
+            self.assertEqual(res.headers.get("cache-control"), "no-store")
+            events = self._parse_sse(res.text)
+            phases = [data["phase"] for name, data in events if name == "status"]
+            self.assertIn("searching", phases)
+            self.assertIn("writing", phases)
+            deltas = [data["text"] for name, data in events if name == "delta"]
+            self.assertEqual(len(deltas), 2)
+            self.assertIn("api_key=[redacted]", deltas[0])
+            self.assertNotIn("secret-stream-val", res.text)
+            self.assertNotIn("evil.example", deltas[1])
+            self.assertTrue(all(not line.startswith("Article URL:") for line in deltas))
+            done = [data for name, data in events if name == "done"]
+            self.assertEqual(len(done), 1)
+            saved = done[0]
+            self.assertIn("360051014713", saved["retrieved_ids"])
+            self.assertTrue(saved["guardrails"]["passed"])
+            self.assertEqual(saved["citations"][0]["url"], fake_url)
+            stored = self.client.get(f"/api/conversations/{saved['session_id']}")
+            self.assertEqual(stored.status_code, 200)
+            self.assertEqual(stored.json()["messages"][-1]["content"], saved["answer"])
+
+    def test_chat_stream_sse_error(self):
+        def boom_stream(*_args, **_kwargs):
+            yield ("status", "searching")
+            raise RuntimeError("boom secret detail")
+
+        with patch.dict(
+            os.environ,
+            {
+                "GEMINI_API_KEY": "test-key",
+                "FILE_SEARCH_STORE_NAME": "fileSearchStores/s1",
+                "GEMINI_MODEL": "gemini-3.1-flash-lite",
+            },
+            clear=True,
+        ), patch.object(web_app, "connect", return_value=Mock()), patch.object(
+            evaluate, "stream_request", side_effect=boom_stream
+        ):
+            err_res = self.client.post(
+                "/api/chat/stream",
+                json={"question": "How do I add a YouTube video?", "lang": "en"},
+            )
+            self.assertEqual(err_res.status_code, 200)
+            err_events = self._parse_sse(err_res.text)
+            errors = [data for name, data in err_events if name == "error"]
+            self.assertEqual(len(errors), 1)
+            self.assertEqual(errors[0]["status_code"], 502)
+            self.assertNotIn("secret detail", errors[0]["detail"])
+
+    def test_evaluate_stream_request_collects_citations_and_usage(self):
+        fake_events = [
+            Obj(event_type="step.delta", delta=Obj(type="file_search_call")),
+            Obj(
+                event_type="step.delta",
+                delta=Obj(
+                    type="text_annotation_delta",
+                    annotations=[
+                        Obj(
+                            type="file_citation",
+                            custom_metadata={
+                                "owner": "harbor-notes-v1",
+                                "article_id": "360051014713",
+                                "locale": "en-us",
+                            },
+                        )
+                    ],
+                ),
+            ),
+            Obj(event_type="step.delta", delta=Obj(type="text", text="Line 1\n")),
+            Obj(event_type="step.delta", delta=Obj(type="text", text="Line 2")),
+            Obj(
+                event_type="interaction.completed",
+                interaction=Obj(status="completed", steps=None, usage=Obj(total_tokens=42)),
+            ),
+        ]
+        mock_client = Mock()
+        mock_client.interactions.create.return_value = iter(fake_events)
+        emitted = list(
+            evaluate.stream_request(
+                mock_client,
+                "gemini-3.1-flash-lite",
+                "fileSearchStores/s1",
+                "How do I add YouTube?",
+                [],
+            )
+        )
+        self.assertEqual(emitted[0], ("status", "searching"))
+        self.assertEqual(emitted[1], ("status", "writing"))
+        self.assertEqual(emitted[2], ("delta", "Line 1\n"))
+        self.assertEqual(emitted[3], ("delta", "Line 2"))
+        kind, payload = emitted[4]
+        self.assertEqual(kind, "result")
+        self.assertEqual(payload["answer"], "Line 1\nLine 2")
+        self.assertEqual(payload["retrieved_ids"], ["360051014713"])
+        self.assertEqual(payload["tokens"], 42)
 
 
 if __name__ == "__main__":

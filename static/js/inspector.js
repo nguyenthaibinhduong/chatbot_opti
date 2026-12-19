@@ -83,10 +83,7 @@ export function renderDrawerTurn(meta) {
 
   el.metricLatency.textContent = `${meta.latency_ms} ms`;
   el.metricTokens.textContent = meta.tokens != null ? String(meta.tokens) : "—";
-  el.metricModel.textContent =
-    meta.mode === "diagnosis"
-      ? t("diagnosisLabel")
-      : `${meta.model} · ${meta.mode === "file_search_store" ? "Store" : "BM25"}`;
+  el.metricModel.textContent = `${meta.model} · ${meta.mode === "file_search_store" ? "Store" : "BM25"}`;
 
   const docs = meta.retrieved_docs || [];
   el.retrievedCount.textContent = String(docs.length);

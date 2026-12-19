@@ -1,5 +1,13 @@
 // Luồng trò chuyện: render tin nhắn, lịch sử SQLite, nút phản hồi, bản nháp chuyển hỗ trợ và gửi câu hỏi.
-import { actionButton, externalLink, makeEl, renderAnswerContent, safeLink } from "./dom.js";
+import {
+  actionButton,
+  createSparkleIcon,
+  createStreamLineAppender,
+  externalLink,
+  makeEl,
+  renderAnswerContent,
+  safeLink,
+} from "./dom.js";
 import { renderDrawerTurn, syncDrawer } from "./inspector.js";
 import { activeAssistant, apiFetch, el, getAccessToken, state, t } from "./state.js";
 
@@ -47,27 +55,15 @@ function clearActiveConversation() {
 function buildSupportDraft(index) {
   const turns = state.messages.slice(0, index + 1);
   const last = turns.at(-1);
-  let start = turns.length - 2;
-  if (last.meta.mode === "diagnosis") {
-    while (
-      start >= 2 &&
-      turns[start - 1].meta?.mode === "diagnosis" &&
-      turns[start - 1].meta.feedback !== "resolved" &&
-      start > turns.length - 16
-    ) {
-      start -= 2;
-    }
-  }
-  const recent = turns.slice(start);
+  const recent = turns.slice(Math.max(0, turns.length - 2));
   const observations = recent.filter((m) => m.role === "user").map((m) => m.content);
   const sources = new Set(recent.flatMap((m) => (m.meta?.citations || []).map((c) => c.url)));
-  const advice = recent.findLast((m) => m.meta?.diagnostic_stage === "verify") || last;
   const lines = [
     t("handoffDevice"),
     ...observations.map((text) => "• " + text),
     "",
     t("handoffChecks"),
-    advice.content.split("\nArticle URL:")[0].replaceAll("**", ""),
+    last.content.split("\nArticle URL:")[0].replaceAll("**", ""),
   ];
   if (sources.size) lines.push("", t("handoffSources"), ...sources);
 
@@ -95,14 +91,7 @@ function buildSupportDraft(index) {
 
 function renderTurnActions(bubble, meta, index) {
   const isLast = index === state.messages.length - 1;
-  if (isLast && meta.diagnostic_stage !== "verify" && meta.suggestions?.length && meta.feedback !== "resolved") {
-    const choices = makeEl("div", "chat-choices");
-    for (const label of meta.suggestions) {
-      choices.appendChild(actionButton(label, "", () => sendQuestion(label)));
-    }
-    bubble.appendChild(choices);
-  }
-  if (isLast && meta.message_id && meta.diagnostic_stage !== "resolved") {
+  if (isLast && meta.message_id) {
     const actions = makeEl("div", "chat-feedback");
     for (const value of ["resolved", "unresolved"]) {
       const button = actionButton(t(value), "btn btn-soft", () => saveFeedback(meta, value));
@@ -111,9 +100,21 @@ function renderTurnActions(bubble, meta, index) {
     }
     bubble.appendChild(actions);
   }
-  if (meta.feedback === "unresolved" || meta.diagnostic_stage === "handoff") {
+  if (meta.feedback === "unresolved") {
     bubble.appendChild(buildSupportDraft(index));
   }
+}
+
+function phaseLabel(phase, botLabel) {
+  if (phase === "writing") return t("msgWriting", { name: botLabel });
+  return t("msgSearching", { name: botLabel });
+}
+
+function createStreamingHead(botLabel, phase) {
+  const head = makeEl("div", "msg-head");
+  const status = makeEl("span", "gemini-status-text mini", phaseLabel(phase || "writing", botLabel));
+  head.append(createSparkleIcon("gemini-sparkle mini"), makeEl("span", "msg-author", botLabel), status);
+  return head;
 }
 
 function buildMessageRow(msg, index, botLabel) {
@@ -122,14 +123,29 @@ function buildMessageRow(msg, index, botLabel) {
   if (index === state.selectedTurnIndex) row.classList.add("selected");
   const bubble = makeEl("div", "msg-bubble");
 
-  if (msg.pending) {
-    const head = makeEl("div", "msg-head");
-    head.appendChild(makeEl("span", "msg-author", t("msgSearching", { name: botLabel })));
-    const skel = makeEl("div", "skeleton-stack");
-    for (const cls of ["skeleton-line", "skeleton-line", "skeleton-line short"]) {
-      skel.appendChild(makeEl("div", cls));
+  if (msg.pending && !msg.content) {
+    row.dataset.pending = "true";
+    bubble.setAttribute("aria-busy", "true");
+    const loader = makeEl("div", "gemini-loader");
+    loader.setAttribute("role", "status");
+    const head = makeEl("div", "gemini-loader-head");
+    head.append(
+      createSparkleIcon("gemini-sparkle"),
+      makeEl("span", "gemini-status-text", phaseLabel(msg.phase, botLabel))
+    );
+    const bars = makeEl("div", "gemini-bars");
+    bars.setAttribute("aria-hidden", "true");
+    for (const cls of ["gemini-bar", "gemini-bar mid", "gemini-bar short"]) {
+      bars.appendChild(makeEl("div", cls));
     }
-    bubble.append(head, skel);
+    loader.append(head, bars);
+    bubble.appendChild(loader);
+  } else if (msg.streaming) {
+    bubble.setAttribute("aria-busy", "true");
+    const body = renderAnswerContent(msg.content);
+    const cursor = makeEl("span", "stream-cursor");
+    cursor.setAttribute("aria-hidden", "true");
+    bubble.append(createStreamingHead(botLabel, msg.phase), body, cursor);
   } else if (msg.role === "user") {
     const body = makeEl("div", "msg-body");
     body.appendChild(makeEl("p", "", msg.content));
@@ -139,16 +155,9 @@ function buildMessageRow(msg, index, botLabel) {
     head.appendChild(makeEl("span", "msg-author", botLabel));
     if (msg.meta && !msg.error) {
       const pills = makeEl("div", "msg-meta-pills");
-      const pillLabel =
-        msg.meta.mode === "diagnosis"
-          ? t("diagnosisLabel")
-          : msg.meta.guardrails.passed
-            ? t("msgPass")
-            : t("msgCheck");
+      const pillLabel = msg.meta.guardrails.passed ? t("msgPass") : t("msgCheck");
       pills.appendChild(makeEl("span", `mini-pill ${msg.meta.guardrails.passed ? "pass" : "check"}`, pillLabel));
-      const lat = makeEl("span", "mini-pill", `${(msg.meta.latency_ms / 1000).toFixed(1)}s`);
-      if (msg.meta.mode === "diagnosis") lat.hidden = true;
-      pills.appendChild(lat);
+      pills.appendChild(makeEl("span", "mini-pill", `${(msg.meta.latency_ms / 1000).toFixed(1)}s`));
       head.appendChild(pills);
     }
     bubble.append(head, renderAnswerContent(msg.content));
@@ -325,6 +334,32 @@ function updateFollowupSuggestion(question) {
   el.followupStrip.hidden = !isScheduleQ1;
 }
 
+function parseSseBuffer(buffer, onEvent) {
+  const frames = buffer.split(/\r?\n\r?\n/);
+  const remainder = frames.pop() ?? "";
+  for (const frame of frames) {
+    let eventName = "message";
+    const dataLines = [];
+    for (const line of frame.split(/\r?\n/)) {
+      if (!line || line.startsWith(":")) continue;
+      if (line.startsWith("event:")) eventName = line.slice(6).trim();
+      else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+    }
+    if (!dataLines.length) continue;
+    let payload = {};
+    try {
+      payload = JSON.parse(dataLines.join("\n"));
+    } catch (_) {
+      continue;
+    }
+    onEvent(eventName, payload);
+  }
+  return remainder;
+}
+
+const isNearBottom = () =>
+  el.messages.scrollHeight - el.messages.scrollTop - el.messages.clientHeight < 120;
+
 export async function sendQuestion(rawQuestion) {
   const question = rawQuestion.trim();
   if (!question || state.loading || state.historyBusy) return;
@@ -343,16 +378,82 @@ export async function sendQuestion(rawQuestion) {
 
   state.messages.push({ role: "user", content: question });
   const pendingIdx = state.messages.length;
-  state.messages.push({ role: "assistant", content: "", pending: true });
+  const pendingMsg = { role: "assistant", content: "", pending: true, phase: "searching" };
+  state.messages.push(pendingMsg);
   renderMessages();
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 35000);
+  const timeoutId = setTimeout(() => controller.abort(), 45000);
+  let streamBody = null;
+  let lineAppender = null;
+  let doneData = null;
+  let streamError = null;
+
+  const updatePendingPhase = (phase) => {
+    pendingMsg.phase = phase || "searching";
+    const row = el.messages.children[pendingIdx];
+    const statusNode = row?.querySelector(".gemini-status-text");
+    if (statusNode) statusNode.textContent = phaseLabel(pendingMsg.phase, activeAssistant().name);
+  };
+
+  const ensureStreamDom = () => {
+    const row = el.messages.children[pendingIdx];
+    if (!row) return false;
+    if (streamBody && streamBody.isConnected && row.contains(streamBody)) return true;
+    const existingBody = row.querySelector(".msg-body");
+    if (existingBody && !pendingMsg.pending) {
+      streamBody = existingBody;
+      lineAppender = createStreamLineAppender(streamBody, true);
+      return true;
+    }
+    const bubble = row.querySelector(".msg-bubble");
+    if (!bubble) return false;
+    delete row.dataset.pending;
+    bubble.setAttribute("aria-busy", "true");
+    streamBody = makeEl("div", "msg-body");
+    const cursor = makeEl("span", "stream-cursor");
+    cursor.setAttribute("aria-hidden", "true");
+    bubble.replaceChildren(createStreamingHead(activeAssistant().name, pendingMsg.phase), streamBody, cursor);
+    lineAppender = createStreamLineAppender(streamBody, true);
+    return true;
+  };
+
+  const handleSseEvent = (eventName, payload) => {
+    if (eventName === "status") {
+      updatePendingPhase(payload.phase);
+      return;
+    }
+    if (eventName === "delta") {
+      const line = typeof payload.text === "string" ? payload.text : "";
+      const stickBottom = isNearBottom();
+      const firstLine = pendingMsg.pending;
+      pendingMsg.pending = false;
+      pendingMsg.streaming = true;
+      pendingMsg.content = pendingMsg.content ? `${pendingMsg.content}\n${line}` : line;
+      if (firstLine || !streamBody || !streamBody.isConnected) {
+        if (ensureStreamDom() && lineAppender) lineAppender.appendLine(line);
+      } else if (lineAppender) {
+        lineAppender.appendLine(line);
+      }
+      if (stickBottom) el.messages.scrollTop = el.messages.scrollHeight;
+      return;
+    }
+    if (eventName === "done") {
+      doneData = payload;
+      return;
+    }
+    if (eventName === "error") {
+      streamError = new Error(payload.detail || t("apiCallErr"));
+    }
+  };
 
   try {
-    const res = await apiFetch("/api/chat", {
+    const res = await apiFetch("/api/chat/stream", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+      },
       signal: controller.signal,
       body: JSON.stringify({
         question,
@@ -371,19 +472,37 @@ export async function sendQuestion(rawQuestion) {
     if (res.status === 429 && res.headers.has("Retry-After")) {
       throw new Error(t("rateLimit", { seconds: res.headers.get("Retry-After") }));
     }
-    const rawText = await res.text();
-    let data = null;
-    try {
-      data = rawText ? JSON.parse(rawText) : {};
-    } catch (_) {}
-    if (!res.ok) throw new Error((data && data.detail) || rawText || `HTTP ${res.status}`);
-    if (!data) throw new Error(t("invalidServerResp"));
+    if (!res.ok) {
+      const rawText = await res.text();
+      let errData = null;
+      try {
+        errData = rawText ? JSON.parse(rawText) : {};
+      } catch (_) {}
+      throw new Error((errData && errData.detail) || rawText || `HTTP ${res.status}`);
+    }
+    if (!res.body) throw new Error(t("invalidServerResp"));
 
-    state.messages[pendingIdx] = { role: "assistant", content: data.answer, meta: data };
-    rememberSession(data.session_id, data.version);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      buffer = parseSseBuffer(buffer, handleSseEvent);
+      if (streamError) break;
+    }
+    buffer += decoder.decode();
+    if (!streamError && buffer.trim()) parseSseBuffer(buffer + "\n\n", handleSseEvent);
+
+    if (streamError) throw streamError;
+    if (!doneData) throw new Error(t("invalidServerResp"));
+
+    state.messages[pendingIdx] = { role: "assistant", content: doneData.answer, meta: doneData };
+    rememberSession(doneData.session_id, doneData.version);
     state.selectedTurnIndex = pendingIdx;
     renderMessages();
-    renderDrawerTurn(data);
+    renderDrawerTurn(doneData);
     updateFollowupSuggestion(question);
     await loadHistory();
   } catch (err) {

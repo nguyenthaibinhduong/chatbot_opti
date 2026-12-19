@@ -58,49 +58,76 @@ export function appendInlineSegments(parent, text) {
   }
 }
 
-export function renderAnswerContent(text) {
-  const container = makeEl("div", "msg-body");
+export function createSparkleIcon(className = "gemini-sparkle") {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "18");
+  svg.setAttribute("height", "18");
+  svg.setAttribute("fill", "currentColor");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", className);
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute(
+    "d",
+    "M12 2c.6 5.2 4.8 9.4 10 10-5.2.6-9.4 4.8-10 10-.6-5.2-4.8-9.4-10-10 5.2-.6 9.4-4.8 10-10Z"
+  );
+  svg.appendChild(path);
+  return svg;
+}
+
+export function createStreamLineAppender(container, animate = false) {
   let listEl = null;
   let listTag = null;
 
-  const flushList = () => {
-    if (!listEl) return;
-    container.appendChild(listEl);
+  const flush = () => {
     listEl = null;
     listTag = null;
   };
 
-  for (const rawLine of text.split(/\r?\n/)) {
+  const appendLine = (rawLine) => {
     const trimmed = rawLine.trim();
     if (!trimmed) {
-      flushList();
-      continue;
+      flush();
+      return null;
     }
-    if (trimmed.startsWith("Article URL:")) continue;
+    if (trimmed.startsWith("Article URL:")) return null;
 
     const bulletMatch = trimmed.match(/^[-*+•]\s+(.*)$/);
     const numMatch = trimmed.match(/^[0-9]+[.)]\s+(.*)$/);
+    let node;
     if (bulletMatch || numMatch) {
       const wantTag = numMatch ? "ol" : "ul";
-      if (!listEl || listTag !== wantTag) {
-        flushList();
+      if (!listEl || !listEl.isConnected || listTag !== wantTag) {
         listEl = document.createElement(wantTag);
         listTag = wantTag;
+        container.appendChild(listEl);
       }
-      const li = document.createElement("li");
-      appendInlineSegments(li, (bulletMatch || numMatch)[1]);
-      listEl.appendChild(li);
-      continue;
+      node = document.createElement("li");
+      appendInlineSegments(node, (bulletMatch || numMatch)[1]);
+      listEl.appendChild(node);
+    } else {
+      flush();
+      node = document.createElement("p");
+      appendInlineSegments(node, trimmed);
+      container.appendChild(node);
     }
+    if (animate) node.classList.add("stream-line");
+    return node;
+  };
 
-    flushList();
-    const p = document.createElement("p");
-    appendInlineSegments(p, trimmed);
-    container.appendChild(p);
+  return { appendLine, flush };
+}
+
+export function renderAnswerContent(text, animate = false) {
+  const container = makeEl("div", "msg-body");
+  const appender = createStreamLineAppender(container, animate);
+  for (const rawLine of text.split(/\r?\n/)) {
+    appender.appendLine(rawLine);
   }
-  flushList();
+  appender.flush();
 
-  if (container.children.length === 0) {
+  if (container.children.length === 0 && text) {
     container.appendChild(makeEl("p", "", text));
   }
   return container;

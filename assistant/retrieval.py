@@ -66,12 +66,30 @@ FOLLOW_UP = re.compile(
 )
 
 
-def clarify(question, lang=None):
-    if lang == "en":
-        return "I couldn't find a matching source. Which device or feature are you using, and at what step did you get stuck?"
-    if re.search(r"[À-ỹ]", unicodedata.normalize("NFC", question)):
-        return "Mình chưa tìm được nguồn phù hợp. Bạn đang dùng thiết bị hoặc tính năng nào, và gặp lỗi ở bước nào?"
-    return "I couldn't find a matching source. Which device or feature are you using, and at what step did you get stuck?"
+def assistant_identity(assistant=None):
+    """Lấy tên trợ lý và tên lĩnh vực tài liệu gọn từ hồ sơ trợ lý hiện tại."""
+    name = ((assistant or {}).get("name") or "").strip() or "OptiBot"
+    tagline = ((assistant or {}).get("tagline") or "").strip()
+    domain = re.sub(r"\s+support$", "", tagline, flags=re.IGNORECASE).strip()
+    return name, domain or tagline or "OptiSigns"
+
+
+def clarify(question, lang=None, assistant=None):
+    name, domain = assistant_identity(assistant)
+    is_vi = lang == "vi" or (
+        lang != "en" and bool(re.search(r"[À-ỹ]", unicodedata.normalize("NFC", question)))
+    )
+    if is_vi:
+        return (
+            f"Mình là {name}, trợ lý tài liệu của {domain}. "
+            "Mình chỉ có thể hỗ trợ các câu hỏi thuộc lĩnh vực này. "
+            "Bạn cần tìm hiểu tính năng hoặc tài liệu nào?"
+        )
+    return (
+        f"I'm {name}, the documentation assistant for {domain}. "
+        "I can only help with questions in this domain. "
+        "Which feature or topic can I help you with?"
+    )
 
 
 def search_query(question, history):

@@ -93,6 +93,7 @@ class WebLimits:
                 if scope["path"].startswith("/api/"):
                     headers["Cache-Control"] = "no-store"
                 if scope["path"] == "/" or scope["path"].startswith("/static/"):
+                    headers["Cache-Control"] = "no-cache"
                     headers["Content-Security-Policy"] = (
                         "default-src 'self'; object-src 'none'; frame-ancestors 'none'; "
                         "base-uri 'none'; form-action 'self'"

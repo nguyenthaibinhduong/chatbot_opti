@@ -1,5 +1,6 @@
 """Máy chủ web FastAPI cho không gian làm việc CSKH & Kho kiến thức OptiBot."""
 
+import json
 import os
 import time
 from contextlib import asynccontextmanager
@@ -9,12 +10,12 @@ from typing import Annotated, Literal
 import httpx
 import urllib3
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from google.genai.errors import APIError
 from pydantic import BaseModel, Field
 
-from assistant import diagnosis, guardrails, prompts, rag
+from assistant import guardrails, prompts, rag
 import evaluate
 from kb import catalog, knowledge
 from kb.sync_store import connect, get_api_key, get_model
@@ -424,71 +425,138 @@ def record_feedback(session_id: str, payload: FeedbackRequest, store: HistorySto
     return store.feedback(session_id, payload.message_id, payload.feedback)
 
 
-def diagnostic_reply(step: dict) -> dict:
-    """Đóng gói bước chẩn đoán cục bộ (không cần Gemini) theo cùng định dạng trả về của /api/chat."""
-    records = load_catalog_records()
-    ids = [aid for aid in step["sources"] if aid in records]
-    answer = "\n".join(
-        [step["text"], *(f"Article URL: {records[aid]['url']}" for aid in ids)]
+def stream_local_bm25(
+    client,
+    model: str,
+    question: str,
+    history: list[dict[str, str]],
+    *,
+    ranked_ids: list[str] | None = None,
+    system_instruction: str | None = None,
+    include_custom: bool = False,
+    lang: str | None = None,
+):
+    return rag.stream_local_bm25(
+        client,
+        model,
+        question,
+        history,
+        data_dir=DATA_DIR,
+        data_root=DATA_ROOT,
+        rank_fn=get_bm25_rank,
+        ranked_ids=ranked_ids,
+        system_instruction=system_instruction,
+        include_custom=include_custom,
+        lang=lang,
+        default_assistant=knowledge.DEFAULT_ASSISTANT,
     )
-    return {
-        "mode": "diagnosis",
-        "model": "OptiBot",
-        "tokens": 0,
-        "latency_ms": 0,
-        "retrieved_ids": ids,
-        "diagnostic_stage": step["stage"],
-        "suggestions": step["suggestions"],
-        **guardrails.inspect_reply(answer, ids, records),
-    }
 
 
-@app.post("/api/chat")
-def api_chat(payload: ChatRequest, store: HistoryStore, role: str = Depends(chat_role)):
-    """Xử lý một lượt hỏi đáp: ưu tiên nhánh chẩn đoán cục bộ trước, sau đó gọi RAG Gemini."""
+def _sse(event: str, payload: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+def _sse_response(events, response: Response) -> StreamingResponse:
+    stream = StreamingResponse(
+        events,
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+    for header, value in response.headers.raw:
+        if header.lower() == b"set-cookie":
+            stream.headers.append("set-cookie", value.decode("latin-1"))
+    return stream
+
+
+def _prepare_chat_turn(payload: ChatRequest, store: conversations.ChatStore):
     question = conversations.redact(payload.question.strip())
     if not question:
         raise HTTPException(status_code=400, detail="Question cannot be empty")
-
     version = 0
-    state: dict = {}
     if payload.session_id:
         context = store.load(payload.session_id, context_only=True)
         version = context["version"]
         if payload.version is not None and payload.version != version:
             raise HTTPException(409, conversations.STALE)
         history = context["messages"]
-        state = context["diagnosis"]
     else:
         history = [turn.model_dump() for turn in payload.history[-8:]]
+    return question, version, history
 
-    start = time.perf_counter()
-    diagnostic = diagnosis.diagnose(question, state, lang=payload.lang)
-    if diagnostic:
-        step, state = diagnostic
-        reply = diagnostic_reply(step)
-        reply["latency_ms"] = round((time.perf_counter() - start) * 1000)
-    else:
-        include_custom = role != "guest"
-        reply = rag.answer_from_knowledge(
-            question=question,
-            history=history,
-            mode=payload.mode,
-            model=payload.model,
-            lang=payload.lang,
-            role=role,
-            status=resolve_runtime_status(include_custom),
-            all_records=_records_for(include_custom),
-            data_dir=DATA_DIR,
-            data_root=DATA_ROOT,
-            get_client_fn=get_client,
-            rank_fn=get_bm25_rank,
-            store_request_fn=evaluate.request,
-            local_request_fn=request_local_bm25,
-        )
-        state = {}
+
+@app.post("/api/chat")
+def api_chat(payload: ChatRequest, store: HistoryStore, role: str = Depends(chat_role)):
+    """Xử lý một lượt hỏi đáp bằng Hybrid RAG + Gemini và lưu vào SQLite."""
+    question, version, history = _prepare_chat_turn(payload, store)
+    include_custom = role != "guest"
+    reply = rag.answer_from_knowledge(
+        question=question,
+        history=history,
+        mode=payload.mode,
+        model=payload.model,
+        lang=payload.lang,
+        role=role,
+        status=resolve_runtime_status(include_custom),
+        all_records=_records_for(include_custom),
+        data_dir=DATA_DIR,
+        data_root=DATA_ROOT,
+        get_client_fn=get_client,
+        rank_fn=get_bm25_rank,
+        store_request_fn=evaluate.request,
+        local_request_fn=request_local_bm25,
+    )
     reply["answer"] = conversations.redact(reply["answer"])
-    return store.append(payload.session_id, version, question, reply, state)
+    return store.append(payload.session_id, version, question, reply, {})
+
+
+@app.post("/api/chat/stream")
+def api_chat_stream(
+    payload: ChatRequest,
+    response: Response,
+    store: HistoryStore,
+    role: str = Depends(chat_role),
+):
+    """Stream trạng thái loading và từng dòng câu trả lời Hybrid RAG + Gemini qua SSE."""
+    question, version, history = _prepare_chat_turn(payload, store)
+    include_custom = role != "guest"
+    rag_events = rag.stream_from_knowledge(
+        question=question,
+        history=history,
+        mode=payload.mode,
+        model=payload.model,
+        lang=payload.lang,
+        role=role,
+        status=resolve_runtime_status(include_custom),
+        all_records=_records_for(include_custom),
+        data_dir=DATA_DIR,
+        data_root=DATA_ROOT,
+        get_client_fn=get_client,
+        rank_fn=get_bm25_rank,
+        store_stream_fn=evaluate.stream_request,
+        local_stream_fn=stream_local_bm25,
+        redact_fn=conversations.redact,
+    )
+
+    def sse_events():
+        try:
+            for kind, data in rag_events:
+                if kind == "status":
+                    yield _sse("status", {"phase": data})
+                elif kind == "line":
+                    yield _sse("delta", {"text": data})
+                elif kind == "final":
+                    data["answer"] = conversations.redact(data["answer"])
+                    saved = store.append(payload.session_id, version, question, data, {})
+                    yield _sse("done", saved)
+        except HTTPException as exc:
+            yield _sse("error", {"detail": exc.detail, "status_code": exc.status_code})
+        except Exception:
+            yield _sse(
+                "error",
+                {"detail": "Gemini request failed. Please retry later.", "status_code": 502},
+            )
+
+    return _sse_response(sse_events(), response)
 
 
 @app.get("/")
